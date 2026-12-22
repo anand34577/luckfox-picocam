@@ -112,6 +112,10 @@ struct Sock {
     }
     // one MQTT control packet; type byte and body. false on timeout/closed
     bool read_packet(uint8_t &type, std::string &body, int timeout_ms) {
+        // The longest packet PicoCam ever reads is a small JSON state message, so anything past this is
+        // not a message: without the cap a broker (plain TCP, port 1883) can announce 256 MB and take
+        // the camera down with one packet.
+        static const size_t kMaxPacket = 1 << 20;
         char b;
         int r = read(&b, 1, timeout_ms);
         if (r <= 0) return false;
@@ -123,6 +127,7 @@ struct Sock {
             mul *= 128;
             if (!((uint8_t)b & 128)) break;
         }
+        if (len > kMaxPacket) return false;
         body.assign(len, '\0');
         return len == 0 || read_exact(&body[0], len, 3000);
     }

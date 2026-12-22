@@ -33,7 +33,7 @@ func newTestAppFull(t *testing.T, apiKey string) (*App, http.Handler) {
 	}
 	t.Cleanup(func() { store.db.Close() })
 	g, _ := NewGallery(store, 0.55)
-	a := &App{store: store, gallery: g, devices: NewDevices(store, ""), hub: NewHub(), dataDir: dir, apiKey: apiKey}
+	a := &App{store: store, gallery: g, devices: NewDevices(store, ""), hub: NewHub(""), dataDir: dir, apiKey: apiKey}
 	a.initAccess()
 	mux := a.routes(dir)
 	return a, a.withAccess(mux, "")

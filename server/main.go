@@ -66,7 +66,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	app := &App{store: store, gallery: gallery, devices: NewDevices(store, *mtx), hub: NewHub(), dataDir: *dataDir,
+	app := &App{store: store, gallery: gallery, devices: NewDevices(store, *mtx), hub: NewHub(*corsOrigin), dataDir: *dataDir,
 		webrtcPort: *webrtcPort,
 		apiKey:     *apiKey, publicURL: strings.TrimRight(*publicURL, "/"), imageTTL: *imageTTL}
 	app.initAccess()
@@ -85,6 +85,9 @@ func main() {
 // ------------------------------------------------------------------ device endpoints
 
 func (a *App) postEvent(w http.ResponseWriter, r *http.Request) {
+	// A camera sends one frame plus up to three crops, a few hundred kB together. The cap is what stops
+	// anyone who can reach this public endpoint from filling the disk with a single request.
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		http.Error(w, "bad multipart: "+err.Error(), http.StatusBadRequest)
 		return

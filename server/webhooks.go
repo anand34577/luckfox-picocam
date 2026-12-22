@@ -199,7 +199,7 @@ func (a *App) notifyWebhooks(ev EventRow, data Detection) {
 					return
 				}
 				if attempt == 4 {
-					log.Printf("webhook %d: giving up on detection %d (%s)", h.ID, ev.ID, failure(status, err))
+					log.Printf("webhook %d: giving up on detection %d (%s)", h.ID, ev.ID, failure(status, err, secret))
 					return
 				}
 				time.Sleep(delay)
@@ -209,9 +209,11 @@ func (a *App) notifyWebhooks(ev EventRow, data Detection) {
 	}
 }
 
-func failure(status int, err error) string {
+func failure(status int, err error, secret string) string {
 	if err != nil {
-		return err.Error()
+		// cleanErr drops the url.Error wrapper: the target URL carries the Slack/ntfy token, and this
+		// line ends up in a log file that people paste into issues.
+		return cleanErr(err, secret).Error()
 	}
 	return fmt.Sprintf("HTTP %d", status)
 }
