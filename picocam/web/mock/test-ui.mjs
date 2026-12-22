@@ -16,10 +16,13 @@ const check = (ok, what) => { console.log(ok ? 'ok  ' : 'FAIL', what); if (!ok) 
 const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox'] });
 const pg = await browser.newPage();
 await pg.setViewport({ width: 1440, height: 900 });
+// count from what is already there: the mock keeps counting for as long as it runs, so the check must
+// work when it is started once and the test is run twice against it
+const beforeOpen = (await live()).opened;
 await pg.goto(`${base}/#/live`, { waitUntil: 'networkidle0' });
 await sleep(800);
 const start = (await live()).opened;
-check(start === 1, `one live connection after opening the page (got ${start})`);
+check(start === beforeOpen + 1, `one live connection after opening the page (got ${start - beforeOpen})`);
 
 // 1. Reconnect, three clicks with pauses: exactly three new connections, and then it stays quiet
 for (let i = 0; i < 3; i++) {
