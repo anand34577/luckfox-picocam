@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.5.1
+
+- **The live view is now checked in a real browser on every change,** and CI runs that check: Reconnect opens exactly one
+  connection per click, a dropped connection is retried by itself instead of every 2 seconds forever, the status badges stay
+  below the picture instead of over the camera's own timestamp, and the page title keeps to one line on a phone. Both bugs
+  were reported by users and fixed in earlier releases; this check catches a change that would bring either one back.
+- **Security, EdgeAI server:** the live socket only accepts a page served by the server itself, so a website you happen to
+  have open can no longer read your detections with their pictures and plates. The event upload that cameras use takes at
+  most 16 MB per request, so one request can no longer fill the disk, and a webhook that keeps failing no longer writes its
+  token into the log.
+- **Security, camera:** a broker announcing a 256 MB MQTT packet used to make the board allocate it; a packet over 1 MB now
+  drops the connection. Nothing else changes on the camera.
+- **Dependencies:** Vite 8, the React plugin, react-router 7, Tabler 3.50 and current Go modules, so `npm audit` is clean for
+  the dashboard and the camera's web UI keeps only five moderate advisories, all in build-time CSS parsing. These are build
+  machines only; nothing new is shipped to the camera.
+
 ## 1.5.0
 
 - **Power-cut safe SD card.** On boards that boot from a microSD card the system partition is now read-only from power-on, so
