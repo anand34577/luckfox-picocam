@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "mock": "node mock/server.mjs",
-    "screenshots": "node mock/screenshots.mjs"
+    "screenshots": "node mock/screenshots.mjs",
+    "test:ui": "node mock/test-ui.mjs"
   },
   "dependencies": {
     "preact": "10.29.8"
