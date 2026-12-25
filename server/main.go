@@ -29,13 +29,16 @@ type App struct {
 	hub        *Hub
 	dataDir    string
 	webrtcPort string
+	webrtcURL  string // full base URL of the relay's player when it sits behind a proxy
 	apiKey     string // "" = open access
+	cameraKeys bool   // events and heartbeats need a key with the role "camera"
 	publicURL  string // base for absolute image URLs; "" = derive from the request
 	secret     []byte // signs sessions and image links
 	imageTTL   time.Duration
 	touchMu    sync.Mutex
 	touched    map[int64]time.Time
-	limiter    *loginLimiter
+	limiter    *loginLimiter // dashboard login
+	keyLimiter *loginLimiter // wrong API keys sent with requests
 	alerts     *Alerts
 	janitor    *Janitor
 }
@@ -53,7 +56,14 @@ func main() {
 	publicURL := flag.String("public-url", os.Getenv("EDGEAI_PUBLIC_URL"), "base URL used in image links, e.g. https://cams.example.com (default: from the request Host)")
 	imageTTL := flag.Duration("image-url-ttl", 24*time.Hour, "how long signed image links in API responses stay valid (only with -api-key)")
 	corsOrigin := flag.String("cors-origin", "", `allow browser apps on this origin to call the API, or "*" for any`)
+	webrtcURL := flag.String("webrtc-url", os.Getenv("EDGEAI_WEBRTC_URL"), "address browsers use for live video when the relay is behind an HTTPS proxy, e.g. https://video.example.com")
+	cameras := flag.String("cameras", os.Getenv("EDGEAI_CAMERAS"), "camera logins for live video: <ip>=<user>:<password>[,...] (better set as env EDGEAI_CAMERAS; use a viewer account)")
+	cameraKeys := flag.Bool("camera-keys", truthy(os.Getenv("EDGEAI_CAMERA_KEYS")), "accept events and heartbeats only with a key of the role \"camera\" (env EDGEAI_CAMERA_KEYS=1)")
 	flag.Parse()
+	logins, err := parseCameras(*cameras)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	if err := os.MkdirAll(filepath.Join(*dataDir, "images"), 0o755); err != nil {
 		log.Fatal(err)
@@ -66,9 +76,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	app := &App{store: store, gallery: gallery, devices: NewDevices(store, *mtx), hub: NewHub(*corsOrigin), dataDir: *dataDir,
-		webrtcPort: *webrtcPort,
-		apiKey:     *apiKey, publicURL: strings.TrimRight(*publicURL, "/"), imageTTL: *imageTTL}
+	app := &App{store: store, gallery: gallery, devices: NewDevices(store, *mtx, logins), hub: NewHub(*corsOrigin), dataDir: *dataDir,
+		cameraKeys: *cameraKeys,
+		webrtcPort: *webrtcPort, webrtcURL: strings.TrimRight(*webrtcURL, "/"),
+		apiKey: *apiKey, publicURL: strings.TrimRight(*publicURL, "/"), imageTTL: *imageTTL}
 	app.initAccess()
 	app.janitor.Start()
 	app.alerts.Start()
@@ -79,7 +90,10 @@ func main() {
 	if *apiKey == "" {
 		log.Printf("WARNING: no -api-key set; the API and all captured images are open to anyone who can reach this port")
 	}
-	log.Fatal(http.ListenAndServe(*addr, logRequests(app.withAccess(mux, *corsOrigin))))
+	// the header timeout ends connections that open and then say nothing; uploads and live sockets are not limited
+	srv := &http.Server{Addr: *addr, Handler: logRequests(app.withAccess(mux, *corsOrigin)),
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	log.Fatal(srv.ListenAndServe())
 }
 
 // ------------------------------------------------------------------ device endpoints
@@ -103,13 +117,23 @@ func (a *App) postEvent(w http.ResponseWriter, r *http.Request) {
 		PlateScore  float64   `json:"plate_score"`
 		Quality     float64   `json:"quality"`
 		Embedding   []float32 `json:"embedding"`
+		EventID     string    `json:"event_id"`
 	}
 	rawMeta := r.FormValue("meta")
 	if err := json.Unmarshal([]byte(rawMeta), &meta); err != nil || meta.DeviceID == "" {
 		http.Error(w, "bad meta", http.StatusBadRequest)
 		return
 	}
+	if len(meta.DeviceID) > 64 || len(meta.EventID) > 128 || len(meta.Embedding) > 4096 {
+		http.Error(w, "bad meta: a value is too long", http.StatusBadRequest)
+		return
+	}
 	now := time.Now().UnixMilli()
+	// a camera that did not hear our answer sends the event again: confirm it, but do not count it twice
+	if id := a.store.seenEvent(meta.DeviceID, meta.EventID); id != 0 {
+		writeJSON(w, map[string]any{"ok": true, "server_time_ms": now, "event_id": id, "duplicate": true})
+		return
+	}
 	if meta.TsMs < 1_600_000_000_000 || meta.TsMs > now+60_000 {
 		meta.TsMs = now // device clock not synced yet
 	}
@@ -147,6 +171,7 @@ func (a *App) postEvent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	a.store.rememberEvent(meta.DeviceID, meta.EventID, ev.ID)
 	resp["event_id"] = ev.ID
 	a.hub.Broadcast("event", ev)
 	a.dispatch(a.base(r), *ev)
@@ -166,8 +191,15 @@ func (a *App) saveImage(r *http.Request, field, rel string) string {
 		log.Printf("save %s: %v", rel, err)
 		return ""
 	}
-	defer out.Close()
-	io.Copy(out, f)
+	_, err = io.Copy(out, f)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil { // disk full: no half picture, no link to one
+		log.Printf("save %s: %v", rel, err)
+		os.Remove(path)
+		return ""
+	}
 	return "/images/" + rel
 }
 
@@ -190,7 +222,11 @@ func (a *App) getConfig(w http.ResponseWriter, r *http.Request) {
 	if h, _, err := net.SplitHostPort(r.Host); err == nil {
 		host = h
 	}
-	writeJSON(w, map[string]any{"webrtc_base": "http://" + host + ":" + a.webrtcPort})
+	base := a.webrtcURL
+	if base == "" {
+		base = "http://" + net.JoinHostPort(strings.Trim(host, "[]"), a.webrtcPort)
+	}
+	writeJSON(w, map[string]any{"webrtc_base": base})
 }
 
 func (a *App) getEvents(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +235,7 @@ func (a *App) getEvents(w http.ResponseWriter, r *http.Request) {
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	rows, err := a.store.ListEvents(EventQuery{Type: q.Get("type"), Device: q.Get("device"), Plate: q.Get("plate"),
-		PersonID: pid, Before: before, Limit: limit})
+		VehicleType: q.Get("vehicle_type"), PersonID: pid, Before: before, Limit: limit})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -226,7 +262,7 @@ func (a *App) patchPerson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.gallery.Rename(id, strings.TrimSpace(body.Name)); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), statusOf(err))
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
@@ -235,7 +271,7 @@ func (a *App) patchPerson(w http.ResponseWriter, r *http.Request) {
 func (a *App) deletePerson(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err := a.gallery.Delete(id); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), statusOf(err))
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
@@ -262,6 +298,26 @@ func (a *App) getStats(w http.ResponseWriter, r *http.Request) {
 }
 
 // ------------------------------------------------------------------ helpers
+
+func statusOf(err error) int {
+	if errors.Is(err, errNotFound) {
+		return http.StatusNotFound
+	}
+	return http.StatusInternalServerError
+}
+
+// imageFiles serves single pictures. A folder address would list everybody's pictures, so it is refused.
+func imageFiles(dir string) http.Handler {
+	fs := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st, err := os.Stat(filepath.Join(dir, filepath.FromSlash(filepath.Clean("/"+r.URL.Path))))
+		if err != nil || st.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		fs.ServeHTTP(w, r)
+	})
+}
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -365,7 +421,10 @@ func (a *App) routes(webDir string) *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/webhooks", a.createWebhook)
 	mux.HandleFunc("DELETE /api/v1/webhooks/{id}", a.deleteWebhook)
 	mux.HandleFunc("POST /api/v1/webhooks/{id}/test", a.testWebhook)
-	mux.Handle("GET /images/", http.StripPrefix("/images/", http.FileServer(http.Dir(filepath.Join(a.dataDir, "images")))))
+	mux.Handle("GET /images/", http.StripPrefix("/images/", imageFiles(filepath.Join(a.dataDir, "images"))))
+	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
+		apiError(w, http.StatusNotFound, "not_found", "no such endpoint; see /api/v1/docs")
+	})
 	mux.Handle("GET /", spa(webDir))
 	return mux
 }

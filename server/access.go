@@ -47,6 +47,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts_ms);
 const (
 	roleRead   = "read"
 	roleAdmin  = "admin"
+	roleCamera = "camera" // may only deliver events and heartbeats
 	cookieName = "edgeai_session"
 	sessionTTL = 12 * time.Hour
 )
@@ -193,8 +194,8 @@ func (a *App) createKey(w http.ResponseWriter, r *http.Request) {
 	if b.Role == "" {
 		b.Role = roleRead
 	}
-	if b.Role != roleRead && b.Role != roleAdmin || b.ExpiresIn < 0 || b.ExpiresIn > 3650 {
-		apiError(w, 400, "bad_request", `role must be "read" or "admin"; expires_in_days 0-3650`)
+	if b.Role != roleRead && b.Role != roleAdmin && b.Role != roleCamera || b.ExpiresIn < 0 || b.ExpiresIn > 3650 {
+		apiError(w, 400, "bad_request", `role must be "read", "admin" or "camera"; expires_in_days 0-3650`)
 		return
 	}
 	raw := make([]byte, 24)
@@ -274,6 +275,7 @@ func (a *App) readSession(r *http.Request) *principal {
 
 // loginLimiter slows password guessing: 8 failures per address per 5 minutes.
 type loginLimiter struct {
+	max  int
 	mu   sync.Mutex
 	fail map[string][]time.Time
 }
@@ -292,7 +294,7 @@ func (l *loginLimiter) blocked(ip string) bool {
 	if len(keep) == 0 {
 		delete(l.fail, ip)
 	}
-	return len(keep) >= 8
+	return len(keep) >= l.max
 }
 
 func (l *loginLimiter) fails(ip string) {
@@ -327,7 +329,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	var b struct{ Key string }
 	json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&b)
 	p := a.lookupKey(strings.TrimSpace(b.Key))
-	if p == nil {
+	if p == nil || p.Role == roleCamera {
 		a.limiter.fails(ip)
 		apiError(w, 401, "unauthorized", "invalid key")
 		return
@@ -359,8 +361,8 @@ func (a *App) session(w http.ResponseWriter, r *http.Request) {
 
 func publicPath(r *http.Request) bool {
 	switch {
-	case r.Method == http.MethodPost && (r.URL.Path == "/api/v1/events" || r.URL.Path == "/api/v1/heartbeat"):
-		return true
+	case deviceUpload(r):
+		return true // unless -camera-keys is set, see withAccess
 	case r.URL.Path == "/api/v1/health", r.URL.Path == "/api/v1/openapi.json", r.URL.Path == "/api/v1/docs",
 		r.URL.Path == "/api/v1/session", r.URL.Path == "/api/v1/login", r.URL.Path == "/api/v1/logout":
 		return true
@@ -400,6 +402,11 @@ func (a *App) authenticate(r *http.Request) *principal {
 	return a.readSession(r)
 }
 
+// deviceUpload tells the two requests cameras send.
+func deviceUpload(r *http.Request) bool {
+	return r.Method == http.MethodPost && (r.URL.Path == "/api/v1/events" || r.URL.Path == "/api/v1/heartbeat")
+}
+
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
@@ -421,9 +428,42 @@ func (a *App) withAccess(h http.Handler, corsOrigin string) http.Handler {
 				return
 			}
 		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		// Without a key the browser's origin is the only thing that tells our dashboard from any other web page the user has
+		// open. Cameras and programs send no Origin; a request that carries a key proves itself below.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions &&
+			strings.HasPrefix(r.URL.Path, "/api/") && requestKey(r) == "" && !originAllowed(r, corsOrigin) {
+			apiError(w, http.StatusForbidden, "forbidden", "cross-site request refused")
+			return
+		}
+		if a.cameraKeys && deviceUpload(r) {
+			ip := clientIP(r)
+			if a.keyLimiter.blocked(ip) {
+				w.Header().Set("Retry-After", "300")
+				apiError(w, http.StatusTooManyRequests, "rate_limited", "too many requests with a wrong key; try again in a few minutes")
+				return
+			}
+			if p := a.lookupKey(requestKey(r)); p == nil || p.Role != roleCamera && p.Role != roleAdmin {
+				if requestKey(r) != "" {
+					a.keyLimiter.fails(ip)
+				}
+				apiError(w, http.StatusUnauthorized, "unauthorized", "this server accepts cameras with a camera key only")
+				return
+			}
+		}
 		actor := "open"
 		if a.apiKey != "" && !publicPath(r) {
+			sent, ip := requestKey(r) != "", clientIP(r)
+			if sent && a.keyLimiter.blocked(ip) {
+				w.Header().Set("Retry-After", "300")
+				apiError(w, http.StatusTooManyRequests, "rate_limited", "too many requests with a wrong key; try again in a few minutes")
+				return
+			}
 			p := a.authenticate(r)
+			if p == nil && sent {
+				a.keyLimiter.fails(ip)
+			}
 			switch {
 			case p == nil && strings.HasPrefix(r.URL.Path, "/images/") && a.validImageSig(r):
 				p = &principal{Role: roleRead, Name: "signed-url"}
@@ -442,7 +482,7 @@ func (a *App) withAccess(h http.Handler, corsOrigin string) http.Handler {
 					}
 				}
 			}
-			if p.Role != roleAdmin && (!safe || adminOnly(r.URL.Path)) {
+			if p.Role == roleCamera || p.Role != roleAdmin && (!safe || adminOnly(r.URL.Path)) {
 				apiError(w, http.StatusForbidden, "forbidden", "this key is read-only or may not use this endpoint")
 				return
 			}

@@ -8,7 +8,8 @@ func (a *App) initAccess() {
 	a.janitor = &Janitor{a: a}
 	a.secret = a.store.secret()
 	a.touched = map[int64]time.Time{}
-	a.limiter = &loginLimiter{fail: map[string][]time.Time{}}
+	a.limiter = &loginLimiter{max: 8, fail: map[string][]time.Time{}}
+	a.keyLimiter = &loginLimiter{max: 60, fail: map[string][]time.Time{}} // more room: several programs may share one address
 	if a.imageTTL <= 0 {
 		a.imageTTL = 24 * time.Hour
 	}

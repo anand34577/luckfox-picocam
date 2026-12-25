@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"math"
 	"sync"
@@ -106,7 +107,7 @@ func (g *Gallery) Match(device string, track int64, emb []float32, quality float
 	key := trackKey{device, track}
 	res := MatchResult{Similarity: bestSim}
 
-	if ref, ok := g.tracks[key]; ok && (best == ref.person || bestSim < g.threshold+0.1) {
+	if ref, ok := g.tracks[key]; ok && g.persons[ref.person] != nil && (best == ref.person || bestSim < g.threshold+0.1) {
 		// same track as before: stick with its person unless another one is clearly better
 		res.PersonID = ref.person
 	} else if best != 0 && bestSim >= g.threshold {
@@ -179,11 +180,13 @@ func (g *Gallery) learn(p *galleryPerson, emb []float32, quality float64, ts int
 func (g *Gallery) Rename(id int64, name string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if err := changedOne(g.store.db.Exec(`UPDATE persons SET name = ? WHERE id = ?`, name, id)); err != nil {
+		return err
+	}
 	if p := g.persons[id]; p != nil {
 		p.name = name
 	}
-	_, err := g.store.db.Exec(`UPDATE persons SET name = ? WHERE id = ?`, name, id)
-	return err
+	return nil
 }
 
 // Merge moves everything of `from` into `into` (fixes a person split into two ids).
@@ -222,8 +225,23 @@ func (g *Gallery) Delete(id int64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.persons, id)
+	for k, v := range g.tracks { // a camera may still be following this person
+		if v.person == id {
+			delete(g.tracks, k)
+		}
+	}
 	g.store.db.Exec(`DELETE FROM person_embeddings WHERE person_id = ?`, id)
 	g.store.db.Exec(`UPDATE events SET person_id = NULL WHERE person_id = ?`, id)
-	_, err := g.store.db.Exec(`DELETE FROM persons WHERE id = ?`, id)
-	return err
+	return changedOne(g.store.db.Exec(`DELETE FROM persons WHERE id = ?`, id))
+}
+
+// changedOne turns "no row matched" into errNotFound.
+func changedOne(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return errNotFound
+	}
+	return nil
 }
