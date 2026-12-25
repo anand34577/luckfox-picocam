@@ -4,7 +4,7 @@ import { isAdmin, status, useStore } from '../store';
 import { ShapeEditor } from '../ui/editor';
 import { Icon } from '../ui/icons';
 import {
-  Badge, Btn, Callout, Card, Chips, confirmDialog, Empty, Field, Input, Modal, Num, SaveBar, Select, Slider, Switch, Tabs, toast,
+  Badge, Btn, Callout, Card, Chips, confirmDialog, Empty, Field, Input, Modal, Num, SaveBar, Seg, Select, Slider, Switch, Tabs, toast,
   ToggleRow, upd, useSection,
 } from '../ui/kit';
 import { Overlay, useSnapshotUrl } from '../ui/viewer';
@@ -32,6 +32,16 @@ function useModels() {
 }
 
 const labelsOf = (models: any[], id: string): string[] => models.find((m) => m.id === id)?.meta?.labels || [];
+
+// whole-picture models of the base pipeline and of every profile (a rule may use any of them)
+const allScenes = (ai: any): any[] => {
+  const out: any[] = [];
+  for (const s of [...(ai.scenes || []), ...(ai.profiles || []).flatMap((x: any) => x.config?.scenes || [])]) if (!out.some((o) => o.name === s.name)) out.push(s);
+  return out;
+};
+
+// versions before 1.6 stored one condition as "attribute"
+const condsOf = (r: any): any[] => [...(r.attribute?.name ? [r.attribute] : []), ...(r.conditions || [])];
 
 // ---------------------------------------------------------------- templates
 
@@ -93,7 +103,7 @@ function StageEditor(p: { s: any; models: any[]; parentLabels: string[]; onChang
         <Badge kind="accent">{p.nested ? 'then' : 'stage'}</Badge>
         <b>{s.name || s.type}</b>
         <span class="grow" />
-        {!p.nested && <label class="row small muted" style={{ gap: 8 }}><Switch checked={s.enabled !== false} onChange={(v) => set('enabled', v)} /> enabled</label>}
+        {!p.nested && <label class="row small muted" style={{ gap: 8 }}><Switch label="Stage enabled" checked={s.enabled !== false} onChange={(v) => set('enabled', v)} /> enabled</label>}
         {p.onRemove && <Btn sm kind="ghost" icon="trash" onClick={p.onRemove} />}
       </div>
       <div class="form g2">
@@ -151,7 +161,7 @@ function ProfilesCard(p: { val: any; set: (v: any) => void; edit: string; setEdi
     const id = 'p' + Math.random().toString(16).slice(2, 6);
     const name = `Profile ${profiles.length + 1}`;
     const base = edit === 'base' ? val : profiles.find((x) => x.id === edit)?.config || val;
-    const config = JSON.parse(JSON.stringify({ detector: base.detector, stages: base.stages, track: base.track, max_fps: base.max_fps, run_when: base.run_when, motion_hold_s: base.motion_hold_s }));
+    const config = JSON.parse(JSON.stringify({ detector: base.detector, stages: base.stages, scenes: base.scenes, track: base.track, max_fps: base.max_fps, run_when: base.run_when, motion_hold_s: base.motion_hold_s }));
     set({ profiles: [...profiles, { id, name, config, schedule: Array(168).fill(0) }] });
     setEdit(id);
   };
@@ -195,6 +205,58 @@ function ProfilesCard(p: { val: any; set: (v: any) => void; edit: string; setEdi
   );
 }
 
+// Models that judge the whole picture (or one fixed spot in it) instead of finding objects
+function ScenesCard(p: { scenes: any[]; models: any[]; img: string; refresh: () => void; now: any[]; onChange: (s: any[]) => void }) {
+  const cls = p.models.filter((m) => m.task === 'classify');
+  const put = (i: number, patch: any) => p.onChange(p.scenes.map((s, j) => (j === i ? { ...s, ...patch } : s)));
+  const add = () => {
+    let n = p.scenes.length + 1;
+    while (p.scenes.some((s) => s.name === `state${n}`)) n++;
+    p.onChange([...p.scenes, { name: `state${n}`, model: cls[0]?.id || '', interval_ms: 1000, conf: 0.6 }]);
+  };
+  return (
+    <Card title="Whole-picture models" hint="Is the gate open? Is the lamp red? Is the shelf empty?" actions={p.scenes.length < 4 && <Btn sm icon="plus" onClick={add}>Add</Btn>}>
+      <div class="col">
+        {!p.scenes.length && (
+          <div class="dim small">
+            A classifier looks at the whole picture, or at one spot you mark, and reports its state. It works with or without a detector, so the camera can
+            watch machines, doors, signal lamps, shelves or meters. Upload your classifier under Models, add it here, then make a “State change” rule.
+          </div>
+        )}
+        {p.scenes.map((s, i) => {
+          const cur = p.now.find((x) => x.name === s.name);
+          return (
+            <div class="stage-card">
+              <div class="row" style={{ marginBottom: 12 }}>
+                <b>{s.name || 'unnamed'}</b>
+                {cur && <Badge kind={cur.label ? 'ok' : ''}>{cur.label ? `now: ${cur.label} · ${Math.round(cur.score * 100)}%` : 'not sure'}</Badge>}
+                <span class="grow" />
+                <label class="row small muted" style={{ gap: 8 }}><Switch label={`${s.name} enabled`} checked={s.enabled !== false} onChange={(v) => put(i, { enabled: v })} /> enabled</label>
+                <Btn sm kind="ghost" icon="trash" label={`Remove ${s.name}`} onClick={() => p.onChange(p.scenes.filter((_, j) => j !== i))} />
+              </div>
+              <div class="form g2">
+                <Field label="Name" help="Used in rules and events, e.g. gate"><Input value={s.name} onInput={(v) => put(i, { name: v.replace(/[^a-z0-9_]/gi, '_').slice(0, 32) })} /></Field>
+                <Field label="Model" help={cls.length ? `States: ${labelsOf(p.models, s.model).join(', ') || 'this model has no labels, add them under Models'}` : 'No classifier uploaded yet: add one under Models'}>
+                  <Select value={s.model} onChange={(v) => put(i, { model: v })} options={[['', '— choose —'], ...cls.map((m) => [m.id, m.name])] as any} />
+                </Field>
+                <Field label="Look every"><Num value={s.interval_ms ?? 1000} min={200} max={600000} unit="ms" onChange={(v) => put(i, { interval_ms: v })} /></Field>
+                <Field label="Minimum confidence" help="Below this the state counts as “not sure”"><Slider value={Math.round((s.conf ?? 0.6) * 100)} unit="%" onChange={(v) => put(i, { conf: v / 100 })} /></Field>
+              </div>
+              <details class="mt">
+                <summary class="small">Only look at one spot {s.area ? '(set)' : ''}</summary>
+                <div class="mt"><ShapeEditor img={p.img} onRefresh={p.refresh} mode="rects" value={s.area ? [s.area] : []} onChange={(v) => {
+                  const r = v[v.length - 1];  // one spot: a new box replaces the old one
+                  put(i, { area: r ? { x: r.x, y: r.y, w: r.w, h: r.h } : null });
+                }} /></div>
+              </details>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
 function PipelineTab() {
   const { val, set, save, dirty, reload } = useSection<any>('ai');
   const { models } = useModels();
@@ -215,7 +277,7 @@ function PipelineTab() {
   const detModels = models.filter((m) => m.task === 'detect' || m.task === 'face_detect');
   const labels = labelsOf(models, det.model);
   const isFace = models.find((m) => m.id === det.model)?.task === 'face_detect';
-  const used = [det.model, ...(root.stages || []).flatMap((s: any) => [s.model, s.then?.model])].filter(Boolean);
+  const used = [det.model, ...(root.scenes || []).filter((s: any) => s.enabled !== false).map((s: any) => s.model), ...(root.stages || []).flatMap((s: any) => [s.model, s.then?.model])].filter(Boolean);
   const estKb = used.reduce((a: number, id: string) => {
     const io = models.find((m) => m.id === id)?.meta?.io;
     return a + (io ? io.weights_kb + 200 : 1500);
@@ -238,7 +300,7 @@ function PipelineTab() {
     <div class="col">
       <div class="grid g4">
         {TEMPLATES.map((t) => (
-          <div class="card" style={{ padding: 16, cursor: 'pointer' }} role="button" tabIndex={0} onClick={() => apply(t)}>
+          <div class="card pick" style={{ padding: 16 }} role="button" tabIndex={0} onClick={() => apply(t)}>
             <div class="row" style={{ gap: 8 }}><Icon n={t.icon} /><b>{t.title}</b></div>
             <div class="small muted" style={{ marginTop: 6 }}>{t.desc}</div>
           </div>
@@ -251,7 +313,7 @@ function PipelineTab() {
             <div class="form g2">
               <Field label="Model" class="span2">
                 <Select value={det.model} onChange={(v) => setRoot(upd(root, 'detector', { ...det, model: v, classes: [] }))}
-                  options={[['', '— choose a detection model —'], ...detModels.map((m) => [m.id, `${m.name}${m.source === 'uploaded' ? ' (uploaded)' : ''}`])] as any} />
+                  options={[['', '— none (whole-picture models only) —'], ...detModels.map((m) => [m.id, `${m.name}${m.source === 'uploaded' ? ' (uploaded)' : ''}`])] as any} />
               </Field>
               <Field label="Detect only" class="span2" help="Leave empty to report every class the model knows">
                 <Chips all={labels} value={det.classes || []} onChange={(v) => setRoot(upd(root, 'detector.classes', v))} empty="pick a model" />
@@ -291,6 +353,7 @@ function PipelineTab() {
               ))}
             </div>
           </Card>
+          <ScenesCard scenes={root.scenes || []} models={models} img={img} refresh={refresh} now={aiSt?.scenes || []} onChange={(v) => setRoot({ scenes: v })} />
         </div>
         <div class="col">
           <Card title="Engine">
@@ -334,24 +397,71 @@ const RULE_TYPES: [string, string][] = [
   ['presence', 'Object detected (anywhere or in a zone)'],
   ['count', 'Crowd — too many objects in a zone'],
   ['track', 'Object record — one event per object (ANPR / face logs)'],
+  ['scene', 'State change — a whole-picture model reports a state'],
 ];
+const OPS: [string, string][] = [['exists', 'is known'], ['missing', 'is not known'], ['in', 'is one of'], ['not_in', 'is none of'], ['contains', 'contains'], ['starts_with', 'starts with'], ['gt', 'is more than'], ['lt', 'is less than']];
+const LIST_OPS = ['in', 'not_in', 'contains', 'starts_with'];
 
-function RuleEditor(p: { rule: any; labels: string[]; attrs: string[]; others: any[]; onSave: (r: any) => void; onClose: () => void }) {
-  const [r, setR] = useState<any>(JSON.parse(JSON.stringify(p.rule)));
+// "Only when ...": attributes of the object (plate_text, identity, your own stages) and states of whole-picture models
+function Conditions(p: { value: any[]; match: string; names: string[]; onChange: (v: any[], match?: string) => void }) {
+  const put = (i: number, patch: any) => p.onChange(p.value.map((c, j) => (j === i ? { ...c, ...patch } : c)));
+  return (
+    <div class="field" role="group" aria-label="Conditions">
+      <label>Only when…</label>
+      {p.value.length > 1 && <Seg value={p.match} onChange={(v) => p.onChange(p.value, v)} options={[['all', 'All are true'], ['any', 'Any is true']]} />}
+      {p.value.map((c, i) => (
+        <div class="stage-card" style={{ padding: 10 }}>
+          <div class="input-row">
+            <Select label="What" value={c.name} onChange={(v) => put(i, { name: v })} options={[['', '— choose —'], ...[...new Set([...p.names, c.name])].filter(Boolean).map((a) => [a, a.replace(/_/g, ' ')])] as any} />
+            <Select label="Comparison" value={c.op} onChange={(v) => put(i, { op: v })} options={OPS} />
+            <Btn sm kind="ghost" icon="trash" label="Remove this condition" onClick={() => p.onChange(p.value.filter((_, j) => j !== i))} />
+          </div>
+          {LIST_OPS.includes(c.op) && (
+            <textarea class="input" style={{ marginTop: 8, minHeight: 60 }} aria-label="Values, one per line" placeholder="One value per line" value={(c.values || []).join('\n')}
+              onChange={(e) => put(i, { values: (e.target as HTMLTextAreaElement).value.split('\n').map((x) => x.trim()).filter(Boolean) })} />
+          )}
+          {(c.op === 'gt' || c.op === 'lt') && <div style={{ marginTop: 8 }}><Input label="Number" type="number" value={c.values?.[0] ?? ''} onInput={(v) => put(i, { values: v === '' ? [] : [v] })} /></div>}
+          {(c.op === 'in' || c.op === 'not_in') && (
+            <div style={{ marginTop: 8 }}>
+              <Select label="Misread characters" value={String(c.fuzzy ?? 0)} onChange={(v) => put(i, { fuzzy: +v })} options={[['0', 'Exact match'], ['1', 'Allow 1 misread character'], ['2', 'Allow 2 misread characters']]} />
+            </div>
+          )}
+        </div>
+      ))}
+      {p.value.length < 8 && <div><Btn sm icon="plus" onClick={() => p.onChange([...p.value, { name: '', op: 'exists' }])}>Add a condition</Btn></div>}
+      <div class="help">For example: plate text is one of your own plates, identity is “unknown”, or the gate state is “open”.</div>
+    </div>
+  );
+}
+
+function RuleEditor(p: { rule: any; labels: string[]; attrs: string[]; scenes: { name: string; labels: string[] }[]; others: any[]; onSave: (r: any) => void; onClose: () => void }) {
+  const [r, setR] = useState<any>(() => {
+    const { attribute, ...rest } = JSON.parse(JSON.stringify(p.rule));
+    return { ...rest, conditions: condsOf(p.rule) };
+  });
   const [img, refresh] = useSnapshotUrl();
   const set = (k: string, v: any) => setR({ ...r, [k]: v });
   const needsLine = r.type === 'line_cross';
-  const zoneOpt = r.type !== 'line_cross';
+  const isScene = r.type === 'scene';
+  const zoneOpt = !needsLine && !isScene;
+  const scene = p.scenes.find((x) => x.name === r.scene) || p.scenes[0];
+  const timed = r.schedule?.length === 168;
+  const save = () => {
+    const c = r.conditions.filter((x: any) => x.name);
+    p.onSave({ ...r, conditions: c, ...(isScene ? { scene: scene?.name, zone: [], line: undefined } : {}) });
+  };
   return (
     <Modal wide title={p.rule.id ? 'Edit rule' : 'New rule'} onClose={p.onClose} footer={
       <>
         <Btn kind="ghost" onClick={p.onClose}>Cancel</Btn>
-        <Btn kind="primary" icon="check" disabled={!r.name || (needsLine && r.line?.length !== 2)} onClick={() => p.onSave(r)}>Save rule</Btn>
+        <Btn kind="primary" icon="check" disabled={!r.name || (needsLine && r.line?.length !== 2) || (isScene && !scene)} onClick={save}>Save rule</Btn>
       </>
     }>
       <div class="grid split" style={{ gridTemplateColumns: 'minmax(0,1.4fr) minmax(0,1fr)' }}>
         <div>
-          {needsLine ? (
+          {isScene ? (
+            <div class="player">{img && <img src={img} alt="Current camera picture" />}</div>
+          ) : needsLine ? (
             <ShapeEditor img={img} onRefresh={refresh} mode="line" value={r.line || []} onChange={(v) => set('line', v)} extra={p.others} />
           ) : (
             <ShapeEditor img={img} onRefresh={refresh} mode="polygon" value={r.zone || []} onChange={(v) => set('zone', v)} extra={p.others} />
@@ -360,8 +470,16 @@ function RuleEditor(p: { rule: any; labels: string[]; attrs: string[]; others: a
         </div>
         <div class="form">
           <Field label="Name"><Input value={r.name} onInput={(v) => set('name', v)} placeholder="e.g. Gate intrusion" /></Field>
-          <Field label="Type"><Select value={r.type} onChange={(v) => set('type', v)} options={RULE_TYPES} /></Field>
-          <Field label="Objects" help="Empty = any detected object"><Chips all={p.labels} value={r.classes || []} onChange={(v) => set('classes', v)} empty="choose a detector first" /></Field>
+          <Field label="Type"><Select value={r.type} onChange={(v) => setR({ ...r, type: v, classes: (v === 'scene') === isScene ? r.classes : [], ...(v === 'scene' ? { dwell_s: 2 } : {}) })} options={RULE_TYPES} /></Field>
+          {isScene && !p.scenes.length && <Callout kind="warn">Add a whole-picture model on the Pipeline tab first.</Callout>}
+          {isScene && scene && (
+            <>
+              <Field label="Watch"><Select value={scene.name} onChange={(v) => setR({ ...r, scene: v, classes: [] })} options={p.scenes.map((x) => x.name)} /></Field>
+              <Field label="States" help="Empty = every state"><Chips all={scene.labels} value={r.classes || []} onChange={(v) => set('classes', v)} empty="the model has no labels: add them under Models" /></Field>
+              <Field label="Must hold for" help="Ignores short flickers"><Num value={r.dwell_s ?? 2} onChange={(v) => set('dwell_s', v)} min={0} unit="s" /></Field>
+            </>
+          )}
+          {!isScene && <Field label="Objects" help="Empty = any detected object"><Chips all={p.labels} value={r.classes || []} onChange={(v) => set('classes', v)} empty="choose a detector first" /></Field>}
           {r.type === 'line_cross' && <Field label="Direction"><Select value={r.direction || 'any'} onChange={(v) => set('direction', v)} options={[['any', 'Both directions'], ['a_to_b', 'A → B only'], ['b_to_a', 'B → A only']]} /></Field>}
           {r.type === 'line_cross' && <ToggleRow title="Reset the counters at midnight" desc="Counters otherwise keep counting across days and restarts" checked={!!r.reset_daily} onChange={(v) => set('reset_daily', v)} />}
           {r.type === 'loitering' && <Field label="Alert after"><Num value={r.dwell_s ?? 10} onChange={(v) => set('dwell_s', v)} min={1} unit="s" /></Field>}
@@ -373,24 +491,13 @@ function RuleEditor(p: { rule: any; labels: string[]; attrs: string[]; others: a
               {(r.dedupe_s ?? 0) > 0 && <Field label="Compare by" help="Attribute that identifies the object"><Select value={r.dedupe_attr || ''} onChange={(v) => set('dedupe_attr', v)} options={[['', 'First attribute read'], ...p.attrs.map((a) => [a, a] as [string, string])]} /></Field>}
             </>
           )}
-          <Field label="Only when attribute…" help="e.g. plate_text in a watch-list (allow/deny lists), identity in a list of names">
-            <div class="input-row">
-              <Select value={r.attribute?.name || ''} onChange={(v) => set('attribute', v ? { ...(r.attribute || { op: 'exists' }), name: v } : undefined)}
-                options={[['', '— no condition —'], ...[...new Set([...p.attrs, 'identity'])].map((a) => [a, a] as [string, string])]} />
-              {r.attribute?.name && <Select value={r.attribute.op} onChange={(v) => set('attribute', { ...r.attribute, op: v })}
-                options={[['exists', 'is read'], ['missing', 'is not read'], ['in', 'is in list'], ['not_in', 'is NOT in list']]} />}
-            </div>
-          </Field>
-          {(r.attribute?.op === 'in' || r.attribute?.op === 'not_in') && (
-            <>
-              <Field label="List" help="One value per line">
-                <textarea class="input" value={(r.attribute.values || []).join('\n')} onInput={(e) => set('attribute', { ...r.attribute, values: (e.target as HTMLTextAreaElement).value.split('\n').map((x) => x.trim()).filter(Boolean) })} />
-              </Field>
-              <Field label="Tolerate misread characters" help="A plate with this many wrong characters still matches the list (look-alikes such as 0/O or 8/B count for less)">
-                <Select value={String(r.attribute.fuzzy ?? 0)} onChange={(v) => set('attribute', { ...r.attribute, fuzzy: +v })} options={[['0', 'Exact match'], ['1', 'Up to 1 character'], ['2', 'Up to 2 characters']]} />
-              </Field>
-            </>
-          )}
+          {r.type !== 'count' || p.scenes.length ? (
+            <Conditions value={r.conditions} match={r.match || 'all'} names={isScene || r.type === 'count' ? p.scenes.map((x) => x.name) : [...p.attrs, 'identity', ...p.scenes.map((x) => x.name)]}
+              onChange={(v, m) => setR({ ...r, conditions: v, ...(m ? { match: m } : {}) })} />
+          ) : null}
+          <Field label="Minimum certainty" help="Ignore detections the model is less sure about"><Slider value={Math.round((r.min_score ?? 0) * 100)} unit="%" onChange={(v) => set('min_score', v / 100)} /></Field>
+          <ToggleRow title="Only at certain hours" desc="Otherwise the rule works all the time" checked={timed} onChange={(v) => set('schedule', v ? Array(168).fill(1) : [])} />
+          {timed && <Schedule value={r.schedule} onChange={(v) => set('schedule', v)} />}
           <ToggleRow title="Enabled" checked={r.enabled !== false} onChange={(v) => set('enabled', v)} />
         </div>
       </div>
@@ -407,6 +514,7 @@ function RulesTab() {
   if (!rules || !ai) return <div class="empty"><span class="spin" /></div>;
   const labels = ai.detector?.model ? labelsOf(models, ai.detector.model).filter((l) => !(ai.detector.classes?.length) || ai.detector.classes.includes(l)) : [];
   const attrs = [...new Set((ai.stages || []).flatMap((s: any) => [s.then ? s.then.name : s.name]).filter(Boolean))] as string[];
+  const scenes = allScenes(ai).map((s) => ({ name: s.name, labels: labelsOf(models, s.model) }));
   const aiRules = rules.filter((r) => r.type !== 'motion');
   const saveRule = (r: any) => {
     const list = r.id ? rules.map((x) => (x.id === r.id ? r : x)) : [...rules, { ...r, id: Math.random().toString(16).slice(2, 10) }];
@@ -418,18 +526,18 @@ function RulesTab() {
       {!ai.enabled && <Callout kind="warn">AI is off. Rules only run while the AI pipeline is enabled (Pipeline tab).</Callout>}
       <div class="grid split" style={{ gridTemplateColumns: 'minmax(0,1fr) minmax(0,1.2fr)', alignItems: 'start' }}>
         <Card title="Rules" tight actions={<Btn sm kind="primary" icon="plus" onClick={() => setEdit({ name: '', type: 'intrusion', classes: [], cooldown_s: 10, enabled: true })}>Add rule</Btn>}>
-          {!aiRules.length && <Empty icon="zone">No rules yet. Rules turn detections into events, alarms and webhooks.</Empty>}
+          {!aiRules.length && <Empty icon="zone">No rules yet. A rule turns what the AI sees into an event: a picture, a recording and a message to you.</Empty>}
           <table class="table">
             <tbody>
               {aiRules.map((r) => (
                 <tr class="click" tabIndex={0} onClick={() => setEdit(r)}>
                   <td>
                     <div class="row" style={{ gap: 6 }}><b>{r.name}</b>{r.enabled === false && <Badge>off</Badge>}</div>
-                    <div class="small dim">{RULE_TYPES.find((t) => t[0] === r.type)?.[1].split(' — ')[0]} · {(r.classes || []).join(', ') || 'any object'}{r.attribute?.name ? ` · ${r.attribute.name} ${r.attribute.op}` : ''}{r.dedupe_s ? ` · merge ${r.dedupe_s}s` : ''}</div>
+                    <div class="small dim">{RULE_TYPES.find((t) => t[0] === r.type)?.[1].split(' — ')[0]} · {(r.classes || []).join(', ') || (r.type === 'scene' ? 'any state' : 'any object')}{condsOf(r).map((c) => ` · ${c.name.replace(/_/g, ' ')} ${OPS.find((o) => o[0] === c.op)?.[1] || c.op}${c.values?.length ? ' ' + c.values.slice(0, 2).join(', ') + (c.values.length > 2 ? '…' : '') : ''}`).join('')}{r.schedule?.length === 168 ? ' · timed' : ''}{r.dedupe_s ? ` · merge ${r.dedupe_s}s` : ''}</div>
                   </td>
                   <td class="right" onClick={(e) => e.stopPropagation()}>
-                    <Switch checked={r.enabled !== false} onChange={(v) => setVal(rules.map((x) => (x === r ? { ...r, enabled: v } : x)))} />
-                    <Btn sm kind="ghost" icon="trash" onClick={() => setVal(rules.filter((x) => x !== r))} />
+                    <Switch label={`${r.name} enabled`} checked={r.enabled !== false} onChange={(v) => setVal(rules.map((x) => (x === r ? { ...r, enabled: v } : x)))} />
+                    <Btn sm kind="ghost" icon="trash" label={`Delete ${r.name}`} onClick={() => setVal(rules.filter((x) => x !== r))} />
                   </td>
                 </tr>
               ))}
@@ -438,13 +546,13 @@ function RulesTab() {
         </Card>
         <Card title="Zones & lines" actions={<Btn sm kind="ghost" icon="refresh" onClick={refresh} />}>
           <div class="player">
-            {img && <img src={img} />}
+            {img && <img src={img} alt="Current camera picture" />}
             <Overlay rules={aiRules} />
           </div>
         </Card>
       </div>
       <SaveBar dirty={dirty} onSave={() => save(true)} onReset={reload} />
-      {edit && <RuleEditor rule={edit} labels={labels} attrs={attrs} others={aiRules.filter((x) => x !== edit)} onSave={saveRule} onClose={() => setEdit(null)} />}
+      {edit && <RuleEditor rule={edit} labels={labels} attrs={attrs} scenes={scenes} others={aiRules.filter((x) => x !== edit)} onSave={saveRule} onClose={() => setEdit(null)} />}
     </div>
   );
 }
@@ -527,7 +635,7 @@ function UploadModel(p: { onDone: () => void; onClose: () => void }) {
           <input type="file" accept=".rknn,.tar.gz,.tgz,.pcm" hidden onChange={(e) => setFile((e.target as HTMLInputElement).files?.[0] || null)} />
           <Icon n="upload" s={26} />
           <div>{file ? <><b>{file.name}</b> · {fmtBytes(file.size)}</> : 'Drop a .rknn file or a model package here'}</div>
-          <div class="small dim">A <b>model package</b> (.tar.gz from <code>models/package.py</code>) carries the model, its labels and settings in one file. A plain .rknn: convert with RKNN-Toolkit2 for “rv1106” (INT8, uint8 NHWC input).</div>
+          <div class="small dim">A <b>model package</b> (.tar.gz from <code>models/package.py</code>) carries the model, its labels and settings in one file. A plain .rknn: convert with RKNN-Toolkit2 for your chip (INT8, uint8 NHWC input).</div>
         </label>
         {pkg ? <Callout>Everything is read from the package: name, task, labels and output format.</Callout> : (
           <>
@@ -619,7 +727,7 @@ function ModelDetail(p: { m: any; onClose: () => void; onChanged: () => void }) 
         </div>
         <div class="col">
           <div class="player">
-            {img && <img src={img} />}
+            {img && <img src={img} alt="Current camera picture" />}
             {test && <Overlay dets={(test.results || []).filter((r: any) => r.box).map((r: any, i: number) => ({ id: i + 1, label: r.label, score: r.score, box: r.box, attrs: { s: `${Math.round(r.score * 100)}%` } }))} />}
           </div>
           {bench && <Callout kind="ok">{bench.avg_ms} ms per run on this NPU (best {bench.best_ms} ms) → up to <b>{bench.max_fps} fps</b> for this model alone · input {bench.input}</Callout>}
@@ -659,7 +767,9 @@ function PluginsCard() {
     }>
       <div class="small dim" style={{ padding: '10px 14px' }}>A plugin is a small shared library that turns the model’s output tensors into boxes. It runs inside the camera program, so only administrators can add one. See <code>sdk/example_decoder.c</code> in the project.</div>
       {plugins.length > 0 && <table class="table"><tbody>
-        {plugins.map((x) => <tr><td class="mono">{x.file}</td><td class="nowrap">{fmtBytes(x.size)}</td><td class="right"><Btn sm kind="ghost" icon="trash" onClick={async () => setPlugins(await api.del(`/api/ai/plugins/${x.file}`))} /></td></tr>)}
+        {plugins.map((x) => <tr><td class="mono">{x.file}</td><td class="nowrap">{fmtBytes(x.size)}</td><td class="right"><Btn sm kind="ghost" icon="trash" onClick={async () => {
+          if (await confirmDialog('Delete plugin', `Delete ${x.file}? Models that use it stop working.`, 'Delete', true)) await api.del(`/api/ai/plugins/${x.file}`).then(setPlugins, (e) => toast(e.message, 'err'));
+        }} /></td></tr>)}
       </tbody></table>}
     </Card>
   );
@@ -672,9 +782,14 @@ function ModelsTab() {
   return (
     <div class="col">
       <Callout>
-        Bring your own models: train with Ultralytics (YOLOv5/v7/v8/v10/11, YOLOX), PyTorch or Paddle, export to ONNX and convert with RKNN-Toolkit2 for
-        <b> rv1106</b> (INT8). Detectors, classifiers, CTC text readers and face models are understood directly; for anything else use a decoder plugin or a <b>raw</b> stage that
-        sends the output tensors to your server. Bundle model + labels + settings with <code>models/package.py</code>.
+        <b>Bring your own model for any job.</b> Train it with Ultralytics, PyTorch or Paddle, export to ONNX and convert it with RKNN-Toolkit2 (INT8) for your
+        chip, RV1103 or RV1106 (see System › Overview). Then upload it here and press <b>Test on live picture</b>.
+        <ul class="tight">
+          <li><b>Finds things</b> (detector): choose it as the detector on the Pipeline tab.</li>
+          <li><b>Judges the whole picture</b> (classifier): add it under Whole-picture models.</li>
+          <li><b>Describes each object, or reads text</b>: add it as a per-object stage.</li>
+          <li><b>Anything else</b>: a decoder plugin, or a stage that sends the raw outputs to your own server.</li>
+        </ul>
       </Callout>
       <Card title="Model library" tight actions={<Btn sm kind="primary" icon="upload" onClick={() => setUp(true)}>Upload model</Btn>}>
         {!models.length && <Empty icon="box">No models</Empty>}

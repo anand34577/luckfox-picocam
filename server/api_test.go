@@ -33,10 +33,102 @@ func newTestAppFull(t *testing.T, apiKey string) (*App, http.Handler) {
 	}
 	t.Cleanup(func() { store.db.Close() })
 	g, _ := NewGallery(store, 0.55)
-	a := &App{store: store, gallery: g, devices: NewDevices(store, ""), hub: NewHub(""), dataDir: dir, apiKey: apiKey}
+	a := &App{store: store, gallery: g, devices: NewDevices(store, "", nil), hub: NewHub(""), dataDir: dir, apiKey: apiKey}
 	a.initAccess()
 	mux := a.routes(dir)
 	return a, a.withAccess(mux, "")
+}
+
+// A camera that repeats a delivery is counted once, and a deleted person who comes back is a new person.
+func TestRepeatedDeliveryAndDeletedPerson(t *testing.T) {
+	a, h := newTestAppFull(t, "")
+	emb := []float32{1, 0, 0}
+	face := func(id string, ts int64) map[string]any {
+		return post(t, h, map[string]any{"type": "face", "device_id": "cam1", "track_id": 7, "ts_ms": ts, "event_id": id,
+			"quality": 0.9, "embedding": emb}, map[string]string{"crop_face": "F"})
+	}
+	first := face("e1", 1750000000000)
+	if again := face("e1", 1750000000000); again["duplicate"] != true || again["event_id"] != first["event_id"] {
+		t.Fatalf("repeated delivery not recognised: %v", again)
+	}
+	var n int
+	a.store.db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("got %d events, want 1", n)
+	}
+	pid := int64(first["person_id"].(float64))
+	if err := a.gallery.Delete(pid); err != nil {
+		t.Fatal(err)
+	}
+	if next := face("e2", 1750000001000); int64(next["person_id"].(float64)) == pid {
+		t.Fatal("the deleted person came back under the old id")
+	}
+	if err := a.gallery.Rename(pid, "x"); err != errNotFound {
+		t.Fatalf("renaming a missing person: %v", err)
+	}
+}
+
+func TestOpenServerRefusesOtherWebsites(t *testing.T) {
+	h := newTestApp(t, "")
+	body := `{"name":"x","role":"admin"}`
+	if rr := call(h, "POST", "/api/v1/keys", body, "Origin", "http://evil.test"); rr.Code != 403 {
+		t.Fatalf("foreign site created a key: %d", rr.Code)
+	}
+	if rr := call(h, "POST", "/api/v1/keys", body); rr.Code != 201 {
+		t.Fatalf("a program without Origin was refused: %d %s", rr.Code, rr.Body)
+	}
+	if rr := call(h, "GET", "/api/v1/nope", ""); rr.Code != 404 {
+		t.Fatalf("unknown address: %d", rr.Code)
+	}
+	if rr := call(h, "GET", "/images/", ""); rr.Code != 404 {
+		t.Fatalf("picture folder can be listed: %d", rr.Code)
+	}
+}
+
+func TestCameraKeys(t *testing.T) {
+	a, h := newTestAppFull(t, "master")
+	hb := `{"device_id":"cam1"}`
+	if rr := call(h, "POST", "/api/v1/heartbeat", hb); rr.Code != 200 {
+		t.Fatalf("cameras need no key by default: %d", rr.Code)
+	}
+	a.cameraKeys = true
+	rr := call(h, "POST", "/api/v1/keys", `{"name":"gate","role":"camera"}`, "X-API-Key", "master")
+	var k KeyInfo
+	json.Unmarshal(rr.Body.Bytes(), &k)
+	for _, c := range []struct {
+		method, path, key string
+		want              int
+	}{
+		{"POST", "/api/v1/heartbeat", "", 401},
+		{"POST", "/api/v1/heartbeat", "wrong", 401},
+		{"POST", "/api/v1/heartbeat", k.Key, 200},
+		{"GET", "/api/v1/detections", k.Key, 403}, // a stolen camera key shows nothing
+		{"GET", "/api/v1/devices", k.Key, 403},
+	} {
+		if rr := call(h, c.method, c.path, hb, "X-API-Key", c.key); rr.Code != c.want {
+			t.Errorf("%s %s with key %q: got %d, want %d", c.method, c.path, c.key, rr.Code, c.want)
+		}
+	}
+}
+
+// What the relay is asked to pull, and with which login
+func TestStreamSources(t *testing.T) {
+	logins, err := parseCameras("192.168.1.64=viewer:p@ss, 192.168.1.65=a:b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Devices{logins: logins}
+	dev := Device{IP: "192.168.1.64", CleanPath: "c", OverlayPath: "o", Status: []byte(`{"rtsp_port":8554,"streams":{"main":"x"}}`)}
+	if s := d.streamSources(dev); s["c"] != "rtsp://viewer:p%40ss@192.168.1.64:8554/live/main" || s["o"] != "rtsp://viewer:p%40ss@192.168.1.64:8554/live/sub" {
+		t.Fatalf("PicoCam streams: %v", s)
+	}
+	dev.IP, dev.Status = "192.168.1.99", []byte(`{}`)
+	if s := d.streamSources(dev); s["c"] != "rtsp://192.168.1.99/live/clean" {
+		t.Fatalf("other device: %v", s)
+	}
+	if _, err := parseCameras("gate=viewer:x"); err == nil {
+		t.Fatal("a name instead of an address was accepted")
+	}
 }
 
 func post(t *testing.T, h http.Handler, meta map[string]any, files map[string]string) map[string]any {

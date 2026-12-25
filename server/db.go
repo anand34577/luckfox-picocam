@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -45,6 +46,13 @@ CREATE TABLE IF NOT EXISTS person_embeddings (
 	quality   REAL NOT NULL,
 	ts_ms     INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS seen_events (      -- ids of the last days, to recognise a repeated delivery
+	device_id TEXT NOT NULL,
+	event_id  TEXT NOT NULL,
+	row_id    INTEGER NOT NULL,
+	ts_ms     INTEGER NOT NULL,
+	PRIMARY KEY (device_id, event_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS devices (
 	id        TEXT PRIMARY KEY,
 	profile   TEXT,
@@ -99,6 +107,26 @@ func (s *Store) InsertEvent(e *EventRow) error {
 	return nil
 }
 
+// seenEvent returns the row of an event that was delivered before, 0 if it is new (or the sender gives no id).
+func (s *Store) seenEvent(device, id string) int64 {
+	var row int64
+	if id != "" {
+		s.db.QueryRow(`SELECT row_id FROM seen_events WHERE device_id = ? AND event_id = ?`, device, id).Scan(&row)
+	}
+	return row
+}
+
+func (s *Store) rememberEvent(device, id string, row int64) {
+	if id == "" {
+		return
+	}
+	now := time.Now().UnixMilli()
+	s.db.Exec(`INSERT OR IGNORE INTO seen_events(device_id, event_id, row_id, ts_ms) VALUES(?,?,?,?)`, device, id, row, now)
+	if row%200 == 0 { // cameras give up after a day
+		s.db.Exec(`DELETE FROM seen_events WHERE ts_ms < ?`, now-3*86_400_000)
+	}
+}
+
 func nullInt(v int64) any {
 	if v == 0 {
 		return nil
@@ -107,10 +135,11 @@ func nullInt(v int64) any {
 }
 
 type EventQuery struct {
-	Type, Device, Plate string
-	PersonID            int64
-	Before              int64 // event id cursor
-	Limit               int
+	Type, Device, Plate, VehicleType string
+
+	PersonID int64
+	Before   int64 // event id cursor
+	Limit    int
 }
 
 func (s *Store) ListEvents(q EventQuery) ([]EventRow, error) {
@@ -127,6 +156,10 @@ func (s *Store) ListEvents(q EventQuery) ([]EventRow, error) {
 	if q.Plate != "" {
 		where = append(where, "e.plate_text LIKE ?")
 		args = append(args, "%"+strings.ToUpper(q.Plate)+"%")
+	}
+	if q.VehicleType != "" {
+		where = append(where, "e.vehicle_type = ?")
+		args = append(args, q.VehicleType)
 	}
 	if q.PersonID != 0 {
 		where = append(where, "e.person_id = ?")

@@ -7,6 +7,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdlib>
+#include <ctime>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -15,6 +17,7 @@
 #include "app/auth.h"
 #include "app/events.h"
 #include "app/system.h"
+#include "core/board.h"
 #include "core/log.h"
 #include "core/util.h"
 #include "http.h"
@@ -102,6 +105,29 @@ static void fault(HttpResponse &res, const std::string &code, const std::string 
          http);
 }
 
+// A recorded UsernameToken must not open the camera later. Clients may reuse a token for a few minutes (some recorders do);
+// after that the same nonce is refused. When the clock is right, tokens made more than a day off are refused as well: that
+// covers what has dropped out of the list and still forgives a recorder with a wrong time zone.
+static bool token_fresh(const std::string &nonce, const std::string &created) {
+    static std::mutex mu;
+    static std::map<std::string, int64_t> seen;
+    if (nonce.empty() || created.empty()) return false;
+    struct tm tm {};
+    if (sys::clock_synced() && strptime(created.c_str(), "%Y-%m-%dT%H:%M:%S", &tm) &&
+        std::llabs((int64_t)timegm(&tm) * 1000 - wall_ms()) > 24LL * 3600 * 1000)
+        return false;
+    std::lock_guard<std::mutex> lk(mu);
+    auto it = seen.emplace(nonce + "|" + created, now_ms()).first;
+    bool ok = now_ms() - it->second < 5 * 60 * 1000;
+    if (seen.size() > 512) {
+        auto old = seen.begin();
+        for (auto i = seen.begin(); i != seen.end(); ++i)
+            if (i->second < old->second) old = i;
+        seen.erase(old);
+    }
+    return ok;
+}
+
 // WS-Security UsernameToken (PasswordDigest or PasswordText), else HTTP auth already resolved by the server
 static auth::Role soap_auth(const HttpRequest &req, const std::string &x) {
     if (req.role != auth::NONE) return req.role;
@@ -116,6 +142,7 @@ static auth::Role soap_auth(const HttpRequest &req, const std::string &x) {
     } else {
         ok = const_time_eq(pw, base64_encode(sha1(base64_decode(nonce) + created + secret)));
     }
+    if (ok && x.find("PasswordText") == std::string::npos) ok = token_fresh(nonce, created);
     if (!ok) return auth::NONE;
     for (auto &u : auth::list_users())
         if (u.value("name", "") == user) return auth::role_from(u.value("role", ""));
@@ -193,7 +220,7 @@ static void device_service(HttpRequest &req, HttpResponse &res, const std::strin
         return soap(res, "<tds:GetDeviceInformationResponse><tds:Manufacturer>PicoCam</tds:Manufacturer><tds:Model>" +
                              xml_escape(dev.value("model", "")) + "</tds:Model><tds:FirmwareVersion>" + xml_escape(dev.value("firmware", "")) +
                              "</tds:FirmwareVersion><tds:SerialNumber>" + xml_escape(dev.value("id", "")) +
-                             "</tds:SerialNumber><tds:HardwareId>RV1103-SC3336</tds:HardwareId></tds:GetDeviceInformationResponse>");
+                             "</tds:SerialNumber><tds:HardwareId>" + xml_escape(board::info().soc) + "</tds:HardwareId></tds:GetDeviceInformationResponse>");
     if (op == "GetScopes") {
         std::string name = dev.value("name", "PicoCam");
         for (auto &c : name)
@@ -310,7 +337,7 @@ static int profile_index(const std::string &x) {
     return t.find("sub") != std::string::npos ? 1 : 0;
 }
 
-static void media_service(HttpRequest &, HttpResponse &res, const std::string &op, const std::string &x) {
+static void media_service(HttpRequest &req, HttpResponse &res, const std::string &op, const std::string &x) {
     if (op == "GetProfiles") return soap(res, "<trt:GetProfilesResponse>" + profile_xml(0) + profile_xml(1) + "</trt:GetProfilesResponse>");
     if (op == "GetProfile") {
         std::string p = profile_xml(profile_index(x));
@@ -362,7 +389,27 @@ static void media_service(HttpRequest &, HttpResponse &res, const std::string &o
                              "<tt:EncodingIntervalRange><tt:Min>1</tt:Min><tt:Max>1</tt:Max></tt:EncodingIntervalRange>" + profiles + "</tt:" + codec_tag +
                              "></trt:Options></trt:GetVideoEncoderConfigurationOptionsResponse>");
     }
-    if (op == "SetVideoEncoderConfiguration") return soap(res, "<trt:SetVideoEncoderConfigurationResponse/>");
+    if (op == "SetVideoEncoderConfiguration") {
+        if (req.role < auth::OPERATOR) return fault(res, "Sender", "ter:NotAuthorized", "operator required");
+        const char *key = x.find("\"venc_sub\"") != std::string::npos ? "sub" : x.find("\"venc_main\"") != std::string::npos ? "main" : "";
+        if (!*key) return fault(res, "Sender", "ter:InvalidArgVal", "unknown encoder configuration");
+        std::string enc = tag(x, "Encoding");
+        if (!enc.empty() && enc != "H264" && enc != "H265") return fault(res, "Sender", "ter:InvalidArgVal", "H264 or H265 only");
+        json cur = g_settings.get("video").value(key, json::object()), next = cur;
+        if (!enc.empty()) next["codec"] = enc == "H265" ? "h265" : "h264";
+        for (auto &f : {std::make_pair("Width", "width"), std::make_pair("Height", "height"), std::make_pair("FrameRateLimit", "fps"),
+                        std::make_pair("BitrateLimit", "bitrate"), std::make_pair("GovLength", "gop")}) {
+            int n = atoi(tag(x, f.first).c_str());
+            if (n > 0) next[f.second] = n;
+        }
+        // recorders send back what they read when they add the camera: only a real change may restart the video
+        if (next != cur) {
+            if (jget<int>(next, "max_bitrate", 0) < jget<int>(next, "bitrate", 0)) next["max_bitrate"] = next["bitrate"];
+            std::string err = g_settings.update("video", {{key, next}});
+            if (!err.empty()) return fault(res, "Sender", "ter:InvalidArgVal", err);
+        }
+        return soap(res, "<trt:SetVideoEncoderConfigurationResponse/>");
+    }
     if (op == "GetAudioSources" || op == "GetAudioEncoderConfigurations" || op == "GetAudioOutputs" ||
         op == "GetVideoAnalyticsConfigurations" || op == "GetMetadataConfigurations" || op == "GetOSDs")
         return soap(res, "<trt:" + op + "Response/>");
@@ -419,8 +466,10 @@ static void on_event(const json &rec) {
     std::string alarm_off = notify_xml("tns1:VideoSource/MotionAlarm", vs, "<tt:SimpleItem Name=\"State\" Value=\"false\"/>");
     std::lock_guard<std::mutex> lk(g_emu);
     int64_t due = now_ms() + 5000;
+    for (auto it = g_subs.begin(); it != g_subs.end();) it = it->second.expires < wall_ms() ? g_subs.erase(it) : std::next(it);
     for (auto &kv : g_subs) {
         Sub &s = kv.second;
+        if (s.delayed.size() > 40) s.delayed.erase(s.delayed.begin(), s.delayed.begin() + 20);  // a recorder that stopped asking
         if (s.msgs.size() > 60) s.msgs.erase(s.msgs.begin(), s.msgs.begin() + 20);
         s.msgs.push_back(on);
         s.msgs.push_back(alarm_on);

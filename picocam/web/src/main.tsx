@@ -5,7 +5,7 @@ import './styles.css';
 render(<App />, document.getElementById('app')!);
 
 // clickable rows, chips and cards are reachable and operable with the keyboard
-const KEYED = 'tr.click, .chip, .ev, .feed-item';
+const KEYED = 'tr.click, .ev, .feed-item';
 const fixKeys = () =>
   document.querySelectorAll<HTMLElement>(KEYED).forEach((el) => {
     if (!el.hasAttribute('tabindex')) {

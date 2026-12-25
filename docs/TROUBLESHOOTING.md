@@ -63,6 +63,11 @@ PicoCam needs the Buildroot image. Flash it ([Install guide, step 1](INSTALL.md#
 
 ## Installing
 
+### The one-line installer does not find the board
+It looks for `172.32.0.93` on the USB cable. If your board is on the network, type its address when asked. If nothing answers, work through
+[I can't reach 172.32.0.93](#i-cant-reach-17232093). You can also skip the search: `$env:PICOCAM_BOARD='192.168.1.64'` (Windows) or
+`PICOCAM_BOARD=192.168.1.64` in front of `bash` (Linux, macOS).
+
 ### The installer says "not enough space in /oem"
 The board's flash is small. Use the lite package (`deploy.sh --lite`, `deploy.ps1 -Lite`) and add only the models you need later
 ([Models](MODELS.md)). Free space: `df -h /oem /userdata`.

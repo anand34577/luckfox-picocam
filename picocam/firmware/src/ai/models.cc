@@ -183,10 +183,9 @@ std::string install(const std::string &filename, const std::string &tmp, const j
     std::lock_guard<std::mutex> lk(g_mu);
     mkdirs(user_dir());
     std::string dst = user_dir() + "/" + id;
-    std::string cmd = "mv -f '" + tmp + "' '" + dst + "'";
-    int st = -1;
-    run_cmd(cmd, &st);
-    if (st != 0) return "cannot store model (disk full?)";
+    // rename(), not a shell command: the file name inside a model package is chosen by whoever made the package.
+    // Uploads and models live on the same partition, so this is also instant and atomic.
+    if (rename(tmp.c_str(), dst.c_str()) != 0) return "cannot store model (disk full?)";
     json meta = m.is_object() ? m : json::object();
     if (!meta.contains("name") || meta["name"].get<std::string>().empty()) meta["name"] = id.substr(0, id.size() - 5);
     if (!meta.contains("task") || meta["task"].get<std::string>().empty()) meta["task"] = info["task_guess"];
@@ -220,7 +219,8 @@ std::string install_package(const std::string &tmp, bool allow_plugin, std::stri
         closedir(d);
     }
     std::string root = dir;
-    if (names.size() == 1 && file_size(dir + "/" + names[0]) < 0) {  // a single folder
+    struct stat top;
+    if (names.size() == 1 && lstat((dir + "/" + names[0]).c_str(), &top) == 0 && S_ISDIR(top.st_mode)) {  // a single folder
         root = dir + "/" + names[0];
         names.clear();
         if (DIR *d = opendir(root.c_str())) {
@@ -230,6 +230,12 @@ std::string install_package(const std::string &tmp, bool allow_plugin, std::stri
         }
     }
     for (auto &n : names) {
+        // ordinary files only: a link could make the camera read (and show) any file of the system
+        struct stat ls;
+        if (lstat((root + "/" + n).c_str(), &ls) != 0 || !(S_ISREG(ls.st_mode) || S_ISDIR(ls.st_mode))) {
+            remove_tree(dir);
+            return "the package contains a link or special file";
+        }
         if (ends_with(n, ".rknn")) {
             if (!rknn.empty()) {
                 remove_tree(dir);

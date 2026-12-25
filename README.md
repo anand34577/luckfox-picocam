@@ -24,25 +24,35 @@ account, no subscription.
 - **Standard streams** for any player or recorder: RTSP, ONVIF (NVRs find it), JPEG snapshots, REST API
 - **AI on the camera's NPU:** people and vehicles, number plates (ANPR), face recognition, line counting, intrusion zones. Ready-made models
   included; bring your own if you like
+- **Your own models and triggers:** upload any detector or classifier (gate open? lamp red? helmet on?), combine conditions and hours into a rule, or let
+  a door contact or Home Assistant [trigger the camera](docs/AUTOMATION.md#external-triggers)
 - **Alerts where you are:** Telegram, email, webhooks, MQTT (with Home Assistant), FTP, a relay output. Events are queued and retried if the network drops
 - **Recording to an SD card** by event, schedule or continuously, with a timeline player
 - **Works on the whole Luckfox Pico family:** it detects your chip, memory, flash type (SPI NAND / eMMC / SD) and camera module by itself, and protects
   small flash from wear
 - **Hard to break:** hardware watchdog, automatic rollback of a bad update, last-known-good settings, an install you can undo in one command
 
-## Install in three steps
+## Install
 
-1. **Flash the standard Luckfox Buildroot image** onto your board, if it is not already on it. ([How, with every detail](docs/INSTALL.md#step-1-put-the-luckfox-buildroot-image-on-the-board))
-2. **Connect it to your PC** with the USB cable (the board is then `172.32.0.93`) or an Ethernet cable. ([Details and drivers](docs/INSTALL.md#step-2-connect-the-board-to-your-pc))
-3. **Run the installer.** It downloads the latest release and installs it. Password: `luckfox`.
+Plug the board into your PC (USB data cable) or your router, wait 30 seconds, and paste **one line**.
 
-   | Windows (PowerShell) | Linux / macOS / WSL / Git Bash |
-   |---|---|
-   | `.\picocam\tools\deploy.ps1` | `picocam/tools/deploy.sh` |
-   | `.\picocam\tools\deploy.ps1 -Board 192.168.1.64` | `picocam/tools/deploy.sh -b 192.168.1.64` |
+Windows (PowerShell):
 
-Then open **`http://172.32.0.93/`** (or your board's address), choose an admin password and follow the four-step wizard.
-**No compiler, no Docker.** Little flash on your board? Add `-Lite` / `--lite`.
+```powershell
+irm https://raw.githubusercontent.com/anand34577/luckfox-picocam/main/install.ps1 | iex
+```
+
+Linux, macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/anand34577/luckfox-picocam/main/install.sh | bash
+```
+
+It finds the board, helps with the network address, downloads and checks the latest release, installs it and opens the camera in your browser.
+The board's password is `luckfox`. Then choose an admin password and follow the short wizard. **No compiler, no Docker.**
+
+The board needs the standard Luckfox **Buildroot** image. Many ship with it; if yours does not, the installer says so and
+[this is how to flash it](docs/INSTALL.md#step-1-put-the-luckfox-buildroot-image-on-the-board).
 Back to the stock firmware at any time: `sh /oem/picocam/uninstall.sh && reboot`.
 
 > The full guide, with the steps for every operating system and what to do when something does not match, is in **[docs/INSTALL.md](docs/INSTALL.md)**.
@@ -53,6 +63,9 @@ Back to the stock firmware at any time: `sh /oem/picocam/uninstall.sh && reboot`
 |---|---|
 | [Install guide](docs/INSTALL.md) | Flashing, connecting, installing, first start, updating |
 | [User guide](docs/USER-GUIDE.md) | Every page of the web portal with pictures |
+| [Rules and automation](docs/AUTOMATION.md) | Alerts that fit: zones, conditions, hours, external triggers, recipes |
+| [Relay, WebRTC and QUIC](docs/RELAY.md) | Many viewers and very low delay with MediaMTX |
+| [How it works](docs/ARCHITECTURE.md) | Architecture, data flow, recovery and code map, with diagrams |
 | [Connecting other software](docs/CONNECTING.md) | VLC, NVRs, Frigate, Home Assistant, alerts, the API |
 | [EdgeAI server API](docs/API.md) | REST + webhooks for faces, people, vehicles and plates, with images (OpenAPI spec included) |
 | [AI models](docs/MODELS.md) | The ready-made models, adding your own |
@@ -99,6 +112,7 @@ A pretend camera with made-up data (all screenshots in this repository come from
 | `picocam/` | firmware (C++), web portal (Preact), board scripts, installers |
 | `docs/` | the documentation above |
 | `models/`, `ocr/` | scripts to train and convert AI models (ONNX to RKNN) |
+| `relay/` | optional video relay for many viewers (MediaMTX settings and download scripts) |
 | `server/`, `web/` | optional EdgeAI receiver (Go) and its dashboard for collecting events from many cameras |
 | `docker/` | the optional build/conversion image |
 

@@ -212,6 +212,7 @@ function Maintenance() {
     }
   };
   const restore = async (f: File) => {
+    if (!(await confirmDialog('Restore configuration', `Replace the current settings with those in ${f.name}? Network settings are included: the camera may move to another address.`, 'Restore', true))) return;
     try {
       const r = await api.post('/api/system/restore', JSON.parse(await f.text()));
       toast(r.ok ? 'Configuration restored' : 'Restored with errors: ' + JSON.stringify(r.errors), r.ok ? 'ok' : 'err');
@@ -272,9 +273,16 @@ function Maintenance() {
           <ToggleRow title="Keep network settings" checked={keepNet} onChange={setKeepNet} />
           <ToggleRow title="Also delete users (re-activation needed)" checked={wipeUsers} onChange={setWipeUsers} />
           <Btn kind="danger solid" onClick={async () => {
-            if (!(await confirmDialog('Factory reset', 'All settings return to defaults and the camera reboots.', 'Reset', true))) return;
-            api.post('/api/system/factory-reset', { keep_network: keepNet, users: wipeUsers }).then(() => toast('Resetting…'));
+            if (!(await confirmDialog('Factory reset', 'All settings return to defaults and the camera reboots. Recordings, events, uploaded models and enrolled faces stay: delete them first if you give the camera away.', 'Reset', true))) return;
+            api.post('/api/system/factory-reset', { keep_network: keepNet, users: wipeUsers }).then(() => toast('Resetting…'), (e) => toast(e.message, 'err'));
           }}>Reset to factory defaults</Btn>
+          <div class="section-title">Giving the camera away?</div>
+          <div class="small muted">Deletes everything personal: recordings, event pictures, enrolled faces, uploaded models, users, API keys, logs and settings. The new owner chooses a new admin password; until then the SSH password stays the same. An expert with special tools may still recover parts of a memory card: format or keep the card if that matters.</div>
+          <Btn kind="danger" icon="trash" onClick={async () => {
+            if (!(await confirmDialog('Erase everything', 'All recordings, pictures, faces, models, users and settings are deleted for good, and the camera restarts. This cannot be undone.', 'Erase everything', true))) return;
+            await api.post('/api/system/factory-reset', { keep_network: keepNet, erase: true });
+            toast('Erasing. The camera restarts in a moment', 'ok');
+          }}>Erase everything</Btn>
         </div>
       </Card>
     </div>
@@ -297,7 +305,7 @@ function Logs() {
       <div style={{ maxHeight: 600, overflow: 'auto', fontFamily: 'var(--mono)', fontSize: 12, padding: '8px 14px' }}>
         {[...logs].reverse().filter((l) => rank[l.level] >= rank[lvl]).map((l) => (
           <div style={{ color: color[l.level], padding: '2px 0' }}>
-            <span class="dim">{new Date(l.ts).toLocaleTimeString()}</span> <b>{l.tag}</b> {l.msg}
+            <span class="dim" title={new Date(l.ts).toLocaleString()}>{new Date(l.ts).toLocaleTimeString()}</span> <b>{l.tag}</b> {l.msg}
           </div>
         ))}
       </div>

@@ -33,7 +33,7 @@ Not for live view, RTSP, ONVIF, alerts or AI. You need one for **recording** and
 ## Connecting
 
 ### I can't reach 172.32.0.93.
-See [Troubleshooting](TROUBLESHOOTING.md#i-cant-reach-1723293). Usually: a charge-only cable, or your PC has no fixed address
+See [Troubleshooting](TROUBLESHOOTING.md#i-cant-reach-17232093). Usually: a charge-only cable, or your PC has no fixed address
 (`172.32.0.100`) on the new USB adapter.
 
 ### Can I change the USB address 172.32.0.93?
@@ -58,7 +58,7 @@ a long unique password, and the IP allow-list in *System > Security*.
 VLC buffers one second by default. Set *Network caching* to 150-300 ms ([Connecting](CONNECTING.md#watching-video)). The web live view is about 0.3 s.
 
 ### The live view says my browser can't play H.265.
-Use H.264 for the sub stream (*Video & Audio*) or a Chromium browser with hardware H.265. Recording and NVRs are fine with H.265.
+Use H.264 for the sub stream (*Video*) or a Chromium browser with hardware H.265. Recording and NVRs are fine with H.265.
 
 ### AI doesn't start / "does not fit".
 The camera, encoders and AI share a fixed pool called media memory. If a pipeline is too big, video keeps working and the AI page says
@@ -71,6 +71,13 @@ It was converted for the other chip (RV1103 vs RV1106). Convert again with `--pl
 ### Can it read my country's number plates?
 The ready-made reader is trained on Indian plates. For other formats train or find a text-reading model and add it as your own model
 ([Models](MODELS.md)).
+
+### Can it run my own model for something else?
+Yes, if the input is a picture. Detectors, classifiers and text readers work directly; a classifier can also judge the whole picture (gate
+open, lamp red). See [Models](MODELS.md#what-can-a-model-do-here).
+
+### Does it support WebRTC or QUIC?
+Through a small relay on a PC, NAS or Raspberry Pi, not on the board itself. [Relay](RELAY.md) explains why and how.
 
 ### Can it do audio?
 No. These boards have no microphone.
@@ -120,6 +127,9 @@ keeps crashing the camera is replaced by the last settings that ran well.
 
 ### How do I reset everything?
 *System > Overview > Factory reset* (keeps the network settings if you tick that), or on the board `sh /oem/picocam/doctor.sh factory-reset`.
+
+### I want to give the camera away.
+*System > Maintenance > Erase everything* deletes recordings, faces, models, users and settings.
 
 ### How do I remove PicoCam?
 `sh /oem/picocam/uninstall.sh && reboot`. Add `--purge` to also delete the settings.

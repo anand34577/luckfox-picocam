@@ -85,14 +85,17 @@ static std::string media_partition() {
     return found;
 }
 
-static bool is_ext4(const std::string &dev) {
+enum class Ext4 { YES, NO, UNREADABLE };
+static Ext4 probe_ext4(const std::string &dev) {
     uint8_t sb[2];
     FILE *fp = fopen(dev.c_str(), "rb");
-    if (!fp) return false;
+    if (!fp) return Ext4::UNREADABLE;
     bool ok = fseek(fp, 1024 + 56, SEEK_SET) == 0 && fread(sb, 1, 2, fp) == 2;  // superblock magic 0xef53
     fclose(fp);
-    return ok && sb[0] == 0x53 && sb[1] == 0xef;
+    if (!ok) return Ext4::UNREADABLE;
+    return sb[0] == 0x53 && sb[1] == 0xef ? Ext4::YES : Ext4::NO;
 }
+static std::string media_marker() { return g_paths.data + "/media-ready"; }  // this partition has held recordings before
 
 static bool mkfs_media(const std::string &dev) {
     int st = -1;
@@ -110,7 +113,15 @@ static std::string mount_media(const std::string &d) {
     if (!cur.empty()) run_cmd("umount /mnt/sdcard 2>/dev/null || umount -l /mnt/sdcard");
     mkdirs("/mnt/sdcard");
     int st = -1;
-    if (!is_ext4(d)) {
+    Ext4 probe = probe_ext4(d);
+    // a card that does not answer is not an empty card: never format because of a read error
+    if (probe == Ext4::UNREADABLE) return "the media partition cannot be read (loose or failing SD card?)";
+    if (probe == Ext4::NO && file_exists(media_marker())) {
+        LOGW(TAG, "%s: the start of the file system is damaged, repairing it from its backup copy", d.c_str());
+        run_cmd("e2fsck -fy -b 32768 -B 4096 " + d + " >/dev/null 2>&1", &st);
+        probe = probe_ext4(d);
+    }
+    if (probe != Ext4::YES) {
         LOGW(TAG, "%s: new media partition, formatting it (ext4)", d.c_str());
         if (!mkfs_media(d)) return "the media partition could not be formatted";
     } else {
@@ -129,6 +140,7 @@ static std::string mount_media(const std::string &d) {
         if (st != 0) return "the media partition cannot be mounted";
     }
     LOGI(TAG, "media partition %s mounted at /mnt/sdcard", d.c_str());
+    if (!file_exists(media_marker())) write_file(media_marker(), "1");
     return "";
 }
 
@@ -545,7 +557,13 @@ void register_routes() {
         if (kind == "media") fs = "ext4";  // the media partition is always ext4 (journal: power-cut safe)
         g_ejected = false;
         if (fs != "vfat" && fs != "ext4") return res.error(400, "fs must be vfat or ext4");
-        g_settings.update("recording", {{"mode", "off"}});
+        // recording pauses for the format and then continues the way it was set
+        std::string mode = jget<std::string>(g_settings.get("recording"), "mode", "off");
+        struct Resume {
+            std::string mode;
+            ~Resume() { g_settings.update("recording", {{"mode", mode}}); }
+        } resume{mode};
+        g_settings.update("recording", {{"mode", "off"}}, false);
         usleep(800 * 1000);
         run_cmd("umount /mnt/sdcard 2>/dev/null");
         int st = -1;

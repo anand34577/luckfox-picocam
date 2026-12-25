@@ -455,7 +455,7 @@ func (a *App) exportDetections(w http.ResponseWriter, r *http.Request) {
 			pid = strconv.FormatInt(e.PersonID, 10)
 		}
 		cw.Write([]string{strconv.FormatInt(e.ID, 10), e.Type, isoTime(e.TsMs), strconv.FormatInt(e.TsMs, 10),
-			e.DeviceID, pid, csvSafe(e.PersonName), e.VehicleType, e.PlateText, strconv.FormatBool(e.PlateValid),
+			csvSafe(e.DeviceID), pid, csvSafe(e.PersonName), csvSafe(e.VehicleType), csvSafe(e.PlateText), strconv.FormatBool(e.PlateValid),
 			strconv.FormatFloat(e.PlateScore, 'f', 3, 64), strconv.FormatFloat(e.Quality, 'f', 3, 64),
 			a.img(base, e.FrameURL), face, plate, veh})
 	}

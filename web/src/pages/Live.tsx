@@ -1,4 +1,4 @@
-import { Card, Grid, Group, ScrollArea, SimpleGrid, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import { Alert, Card, Grid, Group, ScrollArea, SimpleGrid, Stack, Text, ThemeIcon, Title } from '@mantine/core';
 import { IconCar, IconId, IconUserPlus, IconUsers } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, EventRow, Stats, useDevices, useLive } from '../api';
@@ -7,7 +7,7 @@ import { EventCard } from '../components/EventCard';
 import { EventViewer } from '../components/EventViewer';
 
 export function LivePage() {
-  const { devices } = useDevices();
+  const { devices, error, loading } = useDevices();
   const [events, setEvents] = useState<EventRow[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [open, setOpen] = useState<EventRow | null>(null);
@@ -34,10 +34,11 @@ export function LivePage() {
       <Grid>
         <Grid.Col span={{ base: 12, lg: 8.5 }}>
           <Stack>
-            {devices.length === 0 && (
+            {error && <Alert color="red" title="Live data may be out of date">{error}</Alert>}
+            {!error && !loading && devices.length === 0 && (
               <Card withBorder p="xl">
                 <Text c="dimmed" ta="center">
-                  No devices yet. Start edgeai on a board with this server's address in its config.
+                  No camera yet. On the camera open Integrations, switch on EdgeAI server and enter {location.origin}.
                 </Text>
               </Card>
             )}

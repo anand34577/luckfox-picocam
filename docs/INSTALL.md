@@ -1,7 +1,52 @@
 # Install guide: from a bare board to a working camera
 
-This page takes you from "a Luckfox Pico in a box" to "live video in my browser". Allow about 20 minutes the first time. If
-something does not match what you see, jump to [Troubleshooting](TROUBLESHOOTING.md) or the [FAQ](FAQ.md).
+This page takes you from "a Luckfox Pico in a box" to "live video in my browser". If something does not match what you see, jump to
+[Troubleshooting](TROUBLESHOOTING.md) or the [FAQ](FAQ.md).
+
+## The quick way
+
+For a board that already runs the Luckfox Buildroot image. Many ship with it; if yours does not, the installer says so.
+
+1. Connect the camera module, then plug the board into your PC with a **data** cable (or into your router, on boards with a network socket).
+   Wait 30 seconds.
+2. Paste **one line**.
+
+   Windows (open *PowerShell*):
+
+   ```powershell
+   irm https://raw.githubusercontent.com/anand34577/luckfox-picocam/main/install.ps1 | iex
+   ```
+
+   Linux and macOS (open a terminal):
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/anand34577/luckfox-picocam/main/install.sh | bash
+   ```
+
+3. When it asks for the board's password, type `luckfox`. Your browser opens; choose an admin password.
+
+The installer finds the board, offers to give your PC the address it needs, checks the download, uses the small package if the board has
+little room, and tells you what to do if something is missing. It asks before it changes anything on your PC.
+
+```mermaid
+flowchart TD
+    A["Plug in the board, wait 30 s"] --> B["Paste the one line"]
+    B --> C{"Board found?"}
+    C -->|"yes"| E["Type the password: luckfox"]
+    C -->|"no"| D["Let it set the address,<br/>or type the board's address"]
+    D --> C
+    E --> F{"Installed?"}
+    F -->|"yes"| G["Browser opens.<br/>Choose your admin password"]
+    F -->|"it asks for the Buildroot image"| H["Step 1 below: flash it once"]
+    H --> A
+```
+
+> Prefer to read a script before you run it? Open [install.ps1](../install.ps1) or [install.sh](../install.sh).
+
+**Everything below is the same thing by hand,** with an explanation of each step. You only need it if the quick way got stuck, or if you like
+to know exactly what happens.
+
+---
 
 **What you need**
 
@@ -14,7 +59,7 @@ something does not match what you see, jump to [Troubleshooting](TROUBLESHOOTING
 | Optional: a microSD card | For recordings and permanent event history. A good 16-128 GB Class 10 / U1 card |
 | Optional: a network cable | On boards with Ethernet (Plus, Pro, Max, Ultra). Easiest way to connect |
 
-The whole install has three steps:
+By hand it is three steps:
 
 1. [Put the standard Luckfox image on the board](#step-1-put-the-luckfox-buildroot-image-on-the-board) (skip if your board already runs it)
 2. [Connect the board to your PC](#step-2-connect-the-board-to-your-pc)
@@ -118,7 +163,7 @@ do the install from a Windows or Linux PC. After PicoCam is installed on an Ethe
 
 **Check it works** (any OS): `ping 172.32.0.93` should answer.
 
-> **No answer?** See [Can't reach 172.32.0.93](TROUBLESHOOTING.md#i-cant-reach-1723293). The most common causes are a
+> **No answer?** See [Can't reach 172.32.0.93](TROUBLESHOOTING.md#i-cant-reach-17232093). The most common causes are a
 > charge-only cable, no fixed address on the PC side, or the adapter not yet installed.
 
 ---
@@ -204,8 +249,8 @@ On boards that boot from a microSD card PicoCam sets the card up like this:
 
 - **A power cut cannot damage the system:** nothing writes to it, and logs live in RAM.
 - **Recordings survive a power cut:** they are written as fragmented MP4, so at most the last few seconds are lost. The media
-  partition is checked and repaired at every start. If it still cannot be used, it is formatted again so the camera keeps
-  recording; the event is logged.
+  partition is checked and repaired at every start. If it answers but is beyond repair, it is formatted again so the camera
+  keeps recording; the event is logged. A card that cannot be read at all is never formatted: the Storage page reports it.
 - **The card lasts longer:** with recording off the card sees no writes at all. Recording is what wears a card. Use a "High
   Endurance" card, and record on events or the sub stream to write 5-20 times less.
 - **Switch:** *System > Maintenance > Power-cut protection* turns the read-only system partition off and on (no restart needed).

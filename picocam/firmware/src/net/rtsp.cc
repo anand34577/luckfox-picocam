@@ -121,7 +121,14 @@ void RtspConn::on_data(std::string &in) {
             size_t c = lines[i].find(':');
             if (c != std::string::npos) h[to_lower(trim(lines[i].substr(0, c)))] = trim(lines[i].substr(c + 1));
         }
-        size_t blen = atoi(header_get(h, "content-length").c_str());
+        // Runs before the login check: a negative length would wrap around and replay the same request for ever, a huge one
+        // would buffer without limit. No RTSP request PicoCam answers carries more than a few hundred bytes.
+        long clen = parse_length(header_get(h, "content-length"), 64 * 1024);
+        if (clen < 0) {
+            close();
+            return;
+        }
+        size_t blen = (size_t)clen;
         if (in.size() < end + 4 + blen) return;
         std::string body = in.substr(end + 4, blen);
         in.erase(0, end + 4 + blen);

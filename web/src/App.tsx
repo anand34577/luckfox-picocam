@@ -1,11 +1,13 @@
 import { ActionIcon, AppShell, Badge, Burger, Group, NavLink, Text, ThemeIcon, Tooltip, useMantineColorScheme } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { IconCar, IconDeviceCctv, IconEye, IconMoon, IconServer, IconSun, IconUsers } from '@tabler/icons-react';
+import { IconBell, IconCar, IconDeviceCctv, IconEye, IconMoon, IconServer, IconSettings, IconSun, IconUsers } from '@tabler/icons-react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useLive } from './api';
+import { AlertsPage } from './pages/Alerts';
 import { DevicesPage } from './pages/Devices';
 import { LivePage } from './pages/Live';
 import { PeoplePage } from './pages/People';
+import { SettingsPage } from './pages/Settings';
 import { VehiclesPage } from './pages/Vehicles';
 
 const nav = [
@@ -13,6 +15,8 @@ const nav = [
   { to: '/vehicles', label: 'Vehicles & ANPR', icon: IconCar },
   { to: '/people', label: 'People', icon: IconUsers },
   { to: '/devices', label: 'Devices', icon: IconServer },
+  { to: '/alerts', label: 'Alerts', icon: IconBell },
+  { to: '/settings', label: 'Settings', icon: IconSettings },
 ];
 
 export function App() {
@@ -26,8 +30,8 @@ export function App() {
       <AppShell.Header>
         <Group h="100%" px="md" justify="space-between">
           <Group gap="xs">
-            <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" />
-            <ThemeIcon variant="gradient" gradient={{ from: 'teal', to: 'cyan' }} radius="md">
+            <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Menu" aria-expanded={opened} />
+            <ThemeIcon color="teal.8" radius="md">
               <IconEye size={18} />
             </ThemeIcon>
             <Text fw={700}>EdgeAI Vision</Text>
@@ -64,6 +68,8 @@ export function App() {
           <Route path="/vehicles" element={<VehiclesPage />} />
           <Route path="/people" element={<PeoplePage />} />
           <Route path="/devices" element={<DevicesPage />} />
+          <Route path="/alerts" element={<AlertsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/live" replace />} />
         </Routes>
       </AppShell.Main>

@@ -21,6 +21,7 @@ struct Event {
     json attributes = json::object();                       // e.g. {"plate": "MH12AB1234", "vehicle_type": "car"}
     std::vector<std::pair<std::string, std::string>> crops;  // name -> JPEG bytes
     bool snapshot = true;
+    bool record = true;  // starts / extends an event recording
     json extra = json::object();
 };
 

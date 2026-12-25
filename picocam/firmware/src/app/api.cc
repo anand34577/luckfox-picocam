@@ -78,6 +78,16 @@ static void set_session_cookie(HttpResponse &res, const HttpRequest &req, const 
                                 (req.tls ? "; Secure" : "");
 }
 
+// Changing a password ends every session opened with the old one. The person who changed it stays signed in.
+static void renew_session(const HttpRequest &req, HttpResponse &res) {
+    if (req.header("cookie").find("pc_session=") == std::string::npos) return;  // an API client, not a browser
+    for (auto &u : auth::list_users())
+        if (u.value("name", "") == req.user) {
+            int hours = jget<int>(g_settings.get("web"), "session_hours", 12);
+            set_session_cookie(res, req, auth::create_session(req.user, auth::role_from(u.value("role", "")), req.peer), hours * 3600);
+        }
+}
+
 void register_routes() {
     // ------------------------------------------------------------ session
     g_http.route("GET", "/api/session", auth::NONE, [](HttpRequest &req, HttpResponse &res) {
@@ -224,6 +234,7 @@ void register_routes() {
         audit::record(req.user, req.peer, "user_set", jget<std::string>(b, "name", "") + " (" + jget<std::string>(b, "role", "") + ")");
         if (jget<std::string>(b, "name", "") == "admin" && !jget<std::string>(b, "password", "").empty())
             sys::sync_root_password(jget<std::string>(b, "password", ""));
+        if (jget<std::string>(b, "name", "") == req.user && !jget<std::string>(b, "password", "").empty()) renew_session(req, res);
         res.send_json(auth::list_users());
     });
     g_http.route("DELETE", "/api/users/", auth::ADMIN, [](HttpRequest &req, HttpResponse &res) {
@@ -246,6 +257,7 @@ void register_routes() {
         if (!err.empty()) return res.error(400, err);
         audit::record(req.user, req.peer, "password_change");
         if (req.user == "admin") sys::sync_root_password(jget<std::string>(b, "password", ""));
+        renew_session(req, res);
         res.ok();
     });
     g_http.route("GET", "/api/keys", auth::ADMIN, [](HttpRequest &, HttpResponse &res) { res.send_json(auth::list_keys()); });
@@ -283,8 +295,22 @@ void register_routes() {
     g_http.route("POST", "/api/system/factory-reset", auth::ADMIN, [](HttpRequest &req, HttpResponse &res) {
         json b = req.json_body();
         bool keep_net = jget<bool>(b, "keep_network", true);
+        if (jget<bool>(b, "erase", false)) {
+            // "I am giving this camera away": recordings and event pictures now, everything in the data folder at the next
+            // start (main.cc), when nothing is running that could write it again
+            LOGW(TAG, "erase everything requested by %s", req.user.c_str());
+            if (!write_file(g_paths.data + "/erase-all", keep_net ? "network" : "all")) return res.error(500, "cannot start erasing (flash full?)");
+            g_settings.factory_reset(keep_net);  // also stops recording
+            std::thread([] {
+                usleep(1500 * 1000);  // the recorder closes its file
+                std::string media = storage::root();
+                if (!media.empty()) remove_tree(media);
+                sys::reboot(500);
+            }).detach();
+            return res.ok();
+        }
         g_settings.factory_reset(keep_net);
-        if (jget<bool>(b, "users", false)) unlink((g_paths.data + "/users.json").c_str());
+        if (jget<bool>(b, "users", false)) unlink((g_paths.data + "/users.json").c_str()), unlink((g_paths.data + "/users.json.bak").c_str());
         LOGW(TAG, "factory reset by %s", req.user.c_str());
         audit::record(req.user, req.peer, "factory_reset", jget<bool>(b, "users", false) ? "users removed" : "");
         sys::reboot(2000);

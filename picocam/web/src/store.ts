@@ -88,7 +88,7 @@ export const canEdit = () => ['admin', 'operator'].includes(session.value?.role 
 export const isAdmin = () => session.value?.role === 'admin';
 
 // theme
-export const theme = new Store<string>(localStorage.getItem('pc-theme') || 'dark');
+export const theme = new Store<string>(localStorage.getItem('pc-theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
 theme.sub((t) => {
   document.documentElement.dataset.theme = t;
   try {

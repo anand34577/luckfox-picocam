@@ -240,6 +240,17 @@ std::string hex(const uint8_t *d, size_t n) {
 
 static inline uint32_t rol(uint32_t v, int n) { return (v << n) | (v >> (32 - n)); }
 
+long parse_length(const std::string &v, long max) {
+    if (v.empty()) return 0;
+    long n = 0;
+    for (char c : v) {
+        if (c < '0' || c > '9') return -1;
+        if (n > (max - (c - '0')) / 10) return -1;
+        n = n * 10 + (c - '0');
+    }
+    return n;
+}
+
 std::string sha1(const std::string &data) {
     uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
     std::string m = data;

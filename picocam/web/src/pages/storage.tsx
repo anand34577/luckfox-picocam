@@ -8,6 +8,20 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export function Schedule(p: { value: number[]; onChange: (v: number[]) => void }) {
   const v = p.value?.length === 168 ? p.value : Array(168).fill(1);
   const painting = useRef<number | null>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const [at, setAt] = useState(0);  // the one hour that Tab reaches; arrows move from there
+  const key = (e: KeyboardEvent) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -24, ArrowDown: 24 }[e.key];
+    if (step) {
+      e.preventDefault();
+      const to = (at + step + 168) % 168;
+      setAt(to);
+      grid.current?.querySelector<HTMLElement>(`[data-i="${to}"]`)?.focus();
+    } else if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      p.onChange(v.map((x, i) => (i === at ? (x ? 0 : 1) : x)));
+    }
+  };
   const paint = (i: number) => {
     if (painting.current === null) return;
     const n = [...v];
@@ -25,7 +39,7 @@ export function Schedule(p: { value: number[]; onChange: (v: number[]) => void }
   }, []);
   return (
     <div>
-      <div class="sched" style={{ touchAction: 'none' }} onPointerMove={(e) => {
+      <div class="sched" ref={grid} role="group" aria-label="Hours of the week" onKeyDown={key} style={{ touchAction: 'none' }} onPointerMove={(e) => {
         // touch pointers stay captured by the first cell: find the cell under the finger instead
         const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
         const i = el?.dataset?.i;
@@ -38,7 +52,7 @@ export function Schedule(p: { value: number[]; onChange: (v: number[]) => void }
             <span>{d}</span>
             {Array.from({ length: 24 }, (_, h) => {
               const i = di * 24 + h;
-              return <i data-i={i} class={v[i] ? 'on' : ''} onPointerDown={(e) => {
+              return <i data-i={i} class={v[i] ? 'on' : ''} role="checkbox" aria-checked={!!v[i]} aria-label={`${d} ${h}:00`} tabIndex={i === at ? 0 : -1} onFocus={() => setAt(i)} onPointerDown={(e) => {
                 (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
                 painting.current = v[i] ? 0 : 1;
                 paint(i);
@@ -48,10 +62,12 @@ export function Schedule(p: { value: number[]; onChange: (v: number[]) => void }
         ))}
       </div>
       <div class="row small" style={{ marginTop: 8 }}>
-        <span class="dim grow">Click or drag to paint recording hours.</span>
+        <span class="dim grow">Click or drag to paint the hours, or start from a preset. Keyboard: arrows and Space.</span>
         <Btn sm kind="ghost" onClick={() => p.onChange(Array(168).fill(1))}>All</Btn>
         <Btn sm kind="ghost" onClick={() => p.onChange(Array(168).fill(0))}>None</Btn>
         <Btn sm kind="ghost" onClick={() => p.onChange(Array.from({ length: 168 }, (_, i) => (i % 24 >= 19 || i % 24 < 7 ? 1 : 0)))}>Nights</Btn>
+        <Btn sm kind="ghost" onClick={() => p.onChange(Array.from({ length: 168 }, (_, i) => (i >= 24 && i < 144 && i % 24 >= 9 && i % 24 < 18 ? 1 : 0)))}>Office hours</Btn>
+        <Btn sm kind="ghost" onClick={() => p.onChange(Array.from({ length: 168 }, (_, i) => (i < 24 || i >= 144 ? 1 : 0)))}>Weekend</Btn>
       </div>
     </div>
   );
@@ -137,7 +153,7 @@ export function StoragePage() {
               {flashLimited && (
                 <ToggleRow title="Keep event pictures in internal flash when there is no SD card" desc="This board has SPI NAND: every picture is a flash write. Off = pictures live in RAM and are lost on reboot (recommended without an SD card). Insert an SD card for permanent storage." checked={!!ev.val.internal_flash} onChange={(x) => ev.set({ internal_flash: x })} />
               )}
-              <Field label="Keep at most"><Num value={ev.val.keep} min={50} max={100000} onChange={(x) => ev.set({ keep: x })} unit="events" /></Field>
+              <Field label="Keep at most" help="The list is held in memory: boards with 64 MB keep 5,000, 128 MB 10,000 and 256 MB 20,000 at most"><Num value={ev.val.keep} min={50} max={20000} onChange={(x) => ev.set({ keep: x })} unit="events" /></Field>
             </div>
             <SaveBar dirty={ev.dirty} onSave={() => ev.save()} onReset={ev.reload} />
           </Card>

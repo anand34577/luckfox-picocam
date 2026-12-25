@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.6.0
+
+- **Install with one line.** `install.ps1` and `install.sh` find the board, help with the network address, check the download, fall back to
+  the small package and open the camera in the browser. Nothing has to be cloned or downloaded first.
+- **Models for any job.** Up to four *whole-picture* classifiers (gate open, lamp red, shelf empty) run beside the detector or without one,
+  each with its own pace and its own spot in the picture. The new rule type *State change* reports them.
+- **Rules that fit.** Up to eight conditions (all / any; contains, starts with, more than, less than), a minimum certainty and a weekly
+  schedule per rule. Old rules keep working. After going back to 1.5.1 check your rules: that version ignores conditions edited in 1.6.
+- **External triggers.** `POST /api/trigger` turns a door contact, a script or Home Assistant into an event with picture, recording and
+  messages.
+- **Relay with WebRTC and QUIC.** Ready-made MediaMTX settings and download scripts in `relay/`. The EdgeAI server now registers PicoCam's
+  streams under their real addresses and can log in to cameras (`EDGEAI_CAMERAS`).
+- **Web page:** zones can be drawn with a finger, unsaved changes are no longer lost silently, controls have names for screen readers,
+  better contrast, player buttons visible on touch screens, a light theme if your system uses one, *Copy* works over plain HTTP, clearer
+  empty and error states.
+- **Security, camera:** malformed network requests could stop the camera from answering, model packages were not checked strictly enough,
+  and large uploads were stored before the login was checked. A damaged account file now locks the camera instead of offering a new
+  activation, and a new password signs out the other sessions of that account. **Please update.**
+- **Security, EdgeAI server:** other websites can no longer change data when no key is set, the picture folder cannot be listed, wrong API
+  keys are slowed down, idle connections are closed, formulas in CSV exports are neutralised, and Go 1.26.12 fixes known problems in its
+  standard library.
+- **Data:** an unreadable SD card is no longer mistaken for an empty one. Formatting a card keeps the recording mode. Repeated deliveries
+  are counted once. Seeing a deleted person again no longer breaks the request. Settings that cannot be saved say so.
+- **Dashboard of the camera** starts with one plain line: everything works, or what needs attention and where to fix it.
+- **Erase everything** (*System > Maintenance*) for a camera you give away. The setup wizard asks whether SSH and ADB should stay on and
+  says when the SD card is missing.
+- **ONVIF:** recorders can now change resolution, frame rate and bitrate. Recorded logins cannot be used again later.
+- **EdgeAI dashboard:** new pages for alerts (rules, channels, history) and settings (keys, storage time, backup, sign out). Cameras can be
+  required to identify themselves with a key.
+- **Changed:** `?token=` in an address accepts API keys only, no login sessions.
+- **Dependencies:** `npm audit` is clean for both web pages. The camera page no longer needs the Preact build plugin, which pulled in an
+  HTML parser with known problems (build machines only).
+- **Good to know:** the event list is limited by memory: 5,000 / 10,000 / 20,000 events on boards with 64 / 128 / 256 MB.
+
 ## 1.5.1
 
 - **The live view is now checked in a real browser on every change,** and CI runs that check: Reconnect opens exactly one

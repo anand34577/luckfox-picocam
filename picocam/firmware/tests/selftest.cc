@@ -12,6 +12,7 @@
 #include "ai/detectors.h"
 #include "ai/geom.h"
 #include "ai/textvote.h"
+#include "ai/rulecond.h"
 #include "app/auth.h"
 #include "app/faces.h"
 #include "ai/tracker.h"
@@ -281,6 +282,67 @@ static void test_sessions() {
     CHECK(auth::check_session(tok) == auth::NONE);
 }
 
+// Conditions and hours of a rule
+static void test_rules() {
+    auto cond = [](const char *op, std::vector<std::string> v, float fuzzy = 0) {
+        Cond c;
+        c.name = "x", c.op = op, c.values = v, c.fuzzy = fuzzy;
+        return c;
+    };
+    CHECK(cond_match(cond("exists", {}), true, "a") && !cond_match(cond("exists", {}), false, ""));
+    CHECK(cond_match(cond("missing", {}), false, "") && !cond_match(cond("missing", {}), true, "a"));
+    CHECK(cond_match(cond("in", {"MH12AB1234"}), true, "mh12ab1234") && !cond_match(cond("in", {"MH12AB1234"}), true, "KA01"));
+    CHECK(cond_match(cond("in", {"MH12AB1234"}, 1), true, "MH12A81234") && !cond_match(cond("in", {"MH12AB1234"}), true, "MH12A81234"));
+    CHECK(cond_match(cond("not_in", {"a", "b"}), true, "c") && !cond_match(cond("not_in", {"a", "b"}), true, "B"));
+    CHECK(!cond_match(cond("not_in", {"a"}), false, ""));  // nothing read is not "somebody else"
+    CHECK(cond_match(cond("contains", {"h12"}), true, "MH12") && cond_match(cond("starts_with", {"mh"}), true, "MH12"));
+    CHECK(!cond_match(cond("starts_with", {"12"}), true, "MH12"));
+    CHECK(cond_match(cond("gt", {"9"}), true, "10") && !cond_match(cond("lt", {"9"}), true, "10"));
+    CHECK(!cond_match(cond("gt", {"9"}), true, "many") && !cond_match(cond("gt", {}), true, "10"));
+    Cond c = parse_cond(json::parse(R"({"name":"n","op":"gt","values":[5,"6",null]})"));
+    CHECK(c.name == "n" && c.values.size() == 2 && c.values[0] == "5");
+    CHECK(parse_cond(json::parse(R"({"name":"n","values":"text"})")).values.empty());
+    json grid = json::array();
+    for (int i = 0; i < 168; ++i) grid.push_back(i == 30 ? 1 : 0);
+    auto h = parse_hours(grid);
+    CHECK(hour_on(h, 30) && !hour_on(h, 31));
+    CHECK(hour_on(parse_hours(json::array()), 5) && hour_on(parse_hours(json()), 5) && hour_on(parse_hours(json::array({1, 0})), 1));
+}
+
+// The RTSP request that used to hang the camera: a negative length wrapped around and replayed itself for ever
+static void test_lengths() {
+    CHECK(parse_length("", 65536) == 0 && parse_length("0", 65536) == 0 && parse_length("52", 65536) == 52);
+    CHECK(parse_length("65536", 65536) == 65536 && parse_length("65537", 65536) == -1);
+    CHECK(parse_length("-52", 65536) == -1 && parse_length("2000000000", 65536) == -1);
+    CHECK(parse_length("99999999999999999999999", 65536) == -1 && parse_length("12abc", 65536) == -1 && parse_length("+5", 65536) == -1);
+}
+
+// Accounts that cannot be read must lock the camera, not offer a new activation
+static void test_damaged_accounts() {
+    std::string f = g_paths.data + "/users.json";
+    CHECK(auth::activated() && file_exists(f + ".bak"));
+    write_file(f, "{broken");
+    auth::load();
+    CHECK(auth::activated() && auth::check_password("admin", "secret123") == auth::ADMIN);  // the second copy
+    write_file(f + ".bak", "");
+    auth::load();
+    CHECK(auth::activated() && !auth::activate("another123").empty());
+    CHECK(auth::check_password("admin", "secret123") == auth::NONE);
+    unlink(f.c_str());
+    unlink((f + ".bak").c_str());
+    auth::load();
+    CHECK(!auth::activated());
+}
+
+// Settings keep the type of their defaults, whatever is sent
+static void test_setting_types() {
+    g_settings.load();
+    CHECK(!g_settings.update("device", {{"name", 5}}).empty());
+    CHECK(!g_settings.replace("osd", json::array()).empty());
+    CHECK(!g_settings.update("integrations", {{"webhooks", "x"}}).empty());
+    CHECK(g_settings.update("device", {{"name", "Gate"}}).empty() && g_settings.get("device")["name"] == "Gate");
+}
+
 int main() {
     test_hashes();
     test_board();
@@ -292,6 +354,10 @@ int main() {
     test_ipfilter();
     test_tls();
     test_sessions();
+    test_rules();
+    test_lengths();
+    test_setting_types();
+    test_damaged_accounts();
     printf(g_fail ? "%d check(s) FAILED\n" : "all checks passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -14,12 +14,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [down, setDown] = useState(false);
 
   const refresh = useCallback(() => {
     fetch('/api/v1/session')
-      .then((r) => r.json() as Promise<Session>)
-      .then(setSession)
-      .catch(() => setSession({ auth_required: false, authenticated: true }));
+      .then((r) => (r.ok ? (r.json() as Promise<Session>) : Promise.reject(new Error(String(r.status)))))
+      .then((s) => (setSession(s), setDown(false)))
+      .catch(() => setDown(true));
   }, []);
   useEffect(refresh, [refresh]);
 
@@ -59,10 +60,24 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   };
 
+  useEffect(() => {
+    if (!down) return;
+    const t = window.setInterval(refresh, 5000);
+    return () => window.clearInterval(t);
+  }, [down, refresh]);
+
   if (!session)
     return (
-      <Center h="100vh">
-        <Loader />
+      <Center h="100vh" p="md">
+        {down ? (
+          <Stack align="center" gap="xs" role="alert">
+            <Text fw={600}>The EdgeAI server does not answer</Text>
+            <Text size="sm" c="dimmed" ta="center">Check that it is running. This page tries again every few seconds.</Text>
+            <Button variant="light" onClick={refresh}>Try now</Button>
+          </Stack>
+        ) : (
+          <Loader aria-label="Loading" />
+        )}
       </Center>
     );
   if (!session.auth_required || session.authenticated) return <>{children}</>;

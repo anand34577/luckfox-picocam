@@ -970,7 +970,8 @@
                     "type": "string",
                     "enum": [
                       "read",
-                      "admin"
+                      "admin",
+                      "camera"
                     ],
                     "default": "read"
                   },

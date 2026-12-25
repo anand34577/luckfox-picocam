@@ -4,9 +4,9 @@ import { isAdmin, useBus } from '../store';
 import { Icon } from '../ui/icons';
 import { Badge, Btn, Card, confirmDialog, Empty, Input, Modal, Select, toast } from '../ui/kit';
 
-const TYPE_LABEL: Record<string, string> = {
+export const TYPE_LABEL: Record<string, string> = {
   intrusion: 'Intrusion', loitering: 'Loitering', line_cross: 'Line crossing', count: 'Crowd / count', presence: 'Object detected',
-  track: 'Object record', motion: 'Motion', test: 'Test',
+  track: 'Object record', motion: 'Motion', scene: 'State change', custom: 'External trigger', test: 'Test',
 };
 
 export const eventTitle = (e: any) => {
@@ -20,10 +20,10 @@ export function EventThumb(p: { e: any; small?: boolean }) {
   const e = p.e;
   const main = e.images?.snapshot ? imgUrl(e, 'snapshot') : e.images?.object ? imgUrl(e, 'object') : '';
   const crop = e.images?.plate ? imgUrl(e, 'plate') : e.images?.snapshot && e.images?.object ? imgUrl(e, 'object') : '';
-  if (p.small) return main ? <img src={main} loading="lazy" /> : <div class="ph" />;
+  if (p.small) return main ? <img src={main} loading="lazy" alt="" /> : <div class="ph" />;
   return (
     <div class="thumb" style={main ? { backgroundImage: `url(${main})` } : {}}>
-      {crop && <img class="crop" src={crop} loading="lazy" />}
+      {crop && <img class="crop" src={crop} loading="lazy" alt="" />}
     </div>
   );
 }
@@ -38,7 +38,7 @@ export function EventDetail(p: { e: any; onClose: () => void }) {
         <div class="col">
           {sel ? (
             <div class="player" style={{ aspectRatio: 'auto', minHeight: 200 }}>
-              <img src={imgUrl(e, sel)} style={{ position: 'static', width: '100%', height: 'auto' }} />
+              <img src={imgUrl(e, sel)} alt={`${eventTitle(e)}, ${sel}`} style={{ position: 'static', width: '100%', height: 'auto' }} />
               {sel === 'snapshot' && e.box?.length === 4 && (
                 <svg class="ov" viewBox="0 0 1 1" preserveAspectRatio="none">
                   <rect x={e.box[0]} y={e.box[1]} width={e.box[2] - e.box[0]} height={e.box[3] - e.box[1]} fill="none" stroke="#38bdf8" stroke-width="0.004" />
@@ -49,8 +49,7 @@ export function EventDetail(p: { e: any; onClose: () => void }) {
           {imgs.length > 1 && (
             <div class="row">
               {imgs.map((n) => (
-                <img src={imgUrl(e, n)} onClick={() => setSel(n)} title={n}
-                  style={{ height: 64, borderRadius: 8, cursor: 'pointer', border: `2px solid ${n === sel ? 'var(--accent)' : 'var(--line)'}`, background: '#000' }} />
+                <button type="button" class={'pic' + (n === sel ? ' on' : '')} aria-pressed={n === sel} title={n} onClick={() => setSel(n)}><img src={imgUrl(e, n)} alt={n} /></button>
               ))}
             </div>
           )}
@@ -109,30 +108,36 @@ export function EventsPage() {
   const loadMore = () => api.get(`/api/events?${params(list[list.length - 1]?.id)}`).then((l) => {
     setList((x) => [...x, ...l]);
     setMore(l.length === 60);
-  });
+  }, (e) => toast(e.message, 'err'));
+  const filtered = !!(q || type || label || date);
   const labels = [...new Set(list.map((e) => e.label).filter(Boolean))];
 
   return (
     <div class="col">
       <div class="card" style={{ padding: 12 }}>
         <div class="row">
-          <div style={{ flex: '1 1 240px' }}><Input value={q} onInput={setQ} placeholder="Search plate, object, rule…" /></div>
-          <div style={{ width: 170 }}><Select value={type} onChange={setType} options={[['', 'All types'], ...Object.entries(TYPE_LABEL)] as any} /></div>
-          <div style={{ width: 150 }}><Select value={label} onChange={setLabel} options={[['', 'All objects'], ...labels.map((l) => [l, l])] as any} /></div>
-          <div style={{ width: 160 }}><Input type="date" value={date} onInput={setDate} /></div>
+          <div style={{ flex: '1 1 240px' }}><Input value={q} onInput={setQ} placeholder="Search plate, object, rule…" label="Search events" /></div>
+          <div style={{ width: 170 }}><Select label="Event type" value={type} onChange={setType} options={[['', 'All types'], ...Object.entries(TYPE_LABEL)] as any} /></div>
+          <div style={{ width: 150 }}><Select label="Object" value={label} onChange={setLabel} options={[['', 'All objects'], ...labels.map((l) => [l, l])] as any} /></div>
+          <div style={{ width: 160 }}><Input label="Date" type="date" value={date} onInput={setDate} /></div>
+          {filtered && <Btn kind="ghost" icon="x" onClick={() => (setQ(''), setType(''), setLabel(''), setDate(''))}>Clear</Btn>}
           <a class="btn" href={`/api/events/export.csv?${params()}`}><Icon n="download" s={16} /> CSV</a>
           {isAdmin() && (
-            <Btn kind="danger" icon="trash" onClick={async () => {
+            <Btn kind="danger" icon="trash" title="Delete all events" onClick={async () => {
               if (!(await confirmDialog('Delete all events', 'All stored events and their pictures will be removed. This cannot be undone.', 'Delete all', true))) return;
-              await api.del('/api/events');
-              setList([]);
-              toast('Events deleted', 'ok');
+              try {
+                await api.del('/api/events');
+                setList([]);
+                toast('Events deleted', 'ok');
+              } catch (e: any) {
+                toast(e.message, 'err');
+              }
             }} />
           )}
         </div>
       </div>
       {loading && !list.length ? <div class="empty"><span class="spin" /></div> : !list.length ? (
-        <Card><Empty icon="events">No events match. Events appear here when AI rules or motion detection trigger.</Empty></Card>
+        <Card><Empty icon="events">{filtered ? 'No event matches these filters.' : <>No events yet. They appear here when a rule, motion detection or an external trigger fires.<div class="mt"><a class="btn" href="#/ai">Set up AI and rules</a></div></>}</Empty></Card>
       ) : (
         <div class="ev-grid">
           {list.map((e) => (

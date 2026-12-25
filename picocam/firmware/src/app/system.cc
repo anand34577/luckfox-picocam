@@ -126,6 +126,8 @@ json stats() {
             {"ntp_synced", g_ntp_ok_ms.load() > 0}};
 }
 
+bool clock_synced() { return g_ntp_ok_ms.load() > 0; }
+
 json device_info() {
     json d = g_settings.get("device");
     std::string kv;

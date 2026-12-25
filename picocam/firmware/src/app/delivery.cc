@@ -4,9 +4,11 @@
 #include <netdb.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstdlib>
 #include <condition_variable>
@@ -15,6 +17,7 @@
 #include <mutex>
 #include <thread>
 
+#include "ai/detectors.h"
 #include "app/events.h"
 #include "app/system.h"
 #include "core/gpio.h"
@@ -224,13 +227,23 @@ static bool deliver_webhook(const json &wh, const json &rec, std::string &err, b
 }
 
 // EdgeAI server (server/ in this repo): multipart POST /api/v1/events with meta + frame + crops
+static std::map<std::string, std::string> edgeai_headers(const json &cfg) {
+    std::map<std::string, std::string> h = {{"X-Device-Id", device_json()["id"].get<std::string>()}};
+    std::string key = jget<std::string>(cfg, "token", "");
+    if (!key.empty()) h["X-API-Key"] = key;
+    return h;
+}
+
 static bool deliver_edgeai(const json &cfg, const json &rec, std::string &err, bool &permanent) {
     std::string url = jget<std::string>(cfg, "url", "");
     while (!url.empty() && url.back() == '/') url.pop_back();
     json attrs = rec.value("attributes", json::object());
     std::string label = rec.value("label", "");
     bool face = label == "face";
-    json meta = {{"type", face ? "face" : (attrs.contains("plate_text") || attrs.contains("plate") ? "vehicle" : rec.value("type", "event"))},
+    static const char *kVehicles[] = {"car", "truck", "bus", "motorcycle", "bicycle"};
+    bool vehicle = attrs.contains("plate_text") || attrs.contains("plate");
+    for (auto v : kVehicles) vehicle |= label == v;
+    json meta = {{"type", face ? "face" : vehicle ? "vehicle" : rec.value("type", "event")},
                  {"device_id", device_json()["id"]},
                  {"track_id", rec.value("track_id", 0)},
                  {"ts_ms", rec.value("ts", (int64_t)0)},
@@ -243,9 +256,18 @@ static bool deliver_edgeai(const json &cfg, const json &rec, std::string &err, b
         meta["vehicle_conf"] = rec.value("score", 0.0);
         std::string plate = attrs.value("plate_text", attrs.value("plate", ""));
         meta["plate_text"] = plate;
-        meta["plate_valid"] = !plate.empty();
+        bool valid = false;
+        if (!plate.empty()) normalize_indian_plate(plate, &valid);
+        meta["plate_valid"] = valid;
     } else if (rec.contains("embedding")) {
         meta["embedding"] = rec["embedding"];
+    }
+    // the server draws the box over the picture: in thousandths of the picture, whatever its resolution
+    json box = rec.value("box", json::array());
+    if (box.is_array() && box.size() == 4 && (face || vehicle)) {
+        meta["frame_w"] = meta["frame_h"] = 1000;
+        for (auto &v : box) v = v.is_number() ? std::round(v.get<double>() * 1000) : 0.0;
+        meta[face ? "face_box" : "vehicle_box"] = box;
     }
     const std::string B = "----picocam7MA4YWxkTrZu0gW";
     std::string body;
@@ -265,7 +287,7 @@ static bool deliver_edgeai(const json &cfg, const json &rec, std::string &err, b
     }
     body += "--" + B + "--\r\n";
     auto r = httpc::request("POST", url + "/api/v1/events", "multipart/form-data; boundary=" + B, body,
-                            {{"X-Device-Id", device_json()["id"].get<std::string>()}}, 8, tls_opts(cfg));
+                            edgeai_headers(cfg), 8, tls_opts(cfg));
     bool ok = r.status / 100 == 2;
     if (!ok) {
         err = r.error.empty() ? "HTTP " + std::to_string(r.status) : r.error;
@@ -628,7 +650,7 @@ static void worker() {
         bool drop = ok;
         if (!ok) {
             ++tg->fails;
-            if (tg->q.empty()) continue;
+            if (tg->q.empty() || tg->q.front().file != item.file) continue;  // pushed out of a full queue meanwhile
             Item &f = tg->q.front();
             ++f.attempts;
             if (err == "too old" || (permanent && f.attempts >= 5) || f.attempts >= 60) drop = true;
@@ -637,7 +659,7 @@ static void worker() {
             tg->fails = 0;
             tg->next_try = 0;
         }
-        if (drop && !tg->q.empty()) {
+        if (drop && !tg->q.empty() && tg->q.front().file == item.file) {
             drop_item(tg->q.front());
             tg->q.pop_front();
             if (!ok) ++g_dropped;
@@ -667,6 +689,8 @@ static void heartbeat_loop() {
         json hb = {{"device_id", device_json()["id"]},
                    {"profile", "picocam"},
                    {"ip", ip},
+                   {"name", device_json()["name"]},
+                   {"rtsp_port", jget<int>(g_settings.get("rtsp"), "port", 554)},
                    {"streams", {{"main", "rtsp://" + ip + "/live/main"}, {"sub", "rtsp://" + ip + "/live/sub"}}},
                    {"mem_avail_kb", st["mem_avail_kb"]},
                    {"temp_c", st["temp_c"]},
@@ -674,7 +698,7 @@ static void heartbeat_loop() {
                    {"npu_load_pct", st["npu_load_pct"]},
                    {"cma_used_kb", st["media_mem_used_kb"]},
                    {"cma_total_kb", st["media_mem_total_kb"]}};
-        auto r = httpc::request("POST", url + "/api/v1/heartbeat", "application/json", hb.dump(), {}, 5, tls_opts(ea));
+        auto r = httpc::request("POST", url + "/api/v1/heartbeat", "application/json", hb.dump(), edgeai_headers(ea), 5, tls_opts(ea));
         if (r.status / 100 == 2) {
             // the server is the clock source when the board has no NTP
             json j = json::parse(r.body, nullptr, false);

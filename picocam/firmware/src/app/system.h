@@ -18,6 +18,7 @@ void apply_usb(const json &n);
 std::string validate_time(json &t);
 void apply_time(const json &t);
 bool set_clock(int64_t epoch_ms);
+bool clock_synced();  // a time server has answered since the start
 void ntp_sync_now();
 
 void reboot(int delay_ms = 1500);

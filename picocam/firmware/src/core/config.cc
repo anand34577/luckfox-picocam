@@ -66,6 +66,7 @@ static const char *kDefaults = R"JSON({
     "preprocess": "auto",
     "detector": { "model": "", "conf": 0.4, "nms": 0.45, "classes": [], "min_box_px": 12 },
     "stages": [],
+    "scenes": [],
     "draw_on_web": true,
     "track": { "iou": 0.25, "max_misses": 10 }
   },
@@ -82,7 +83,7 @@ static const char *kDefaults = R"JSON({
     "mqtt": { "enabled": false, "host": "", "port": 1883, "username": "", "password": "",
               "client_id": "", "topic": "picocam/{device}", "retain_status": true, "include_image": false,
               "tls": false, "verify": "system", "pin": "", "ha_discovery": false },
-    "edgeai_server": { "enabled": false, "url": "", "heartbeat_s": 10, "verify": "system", "pin": "" },
+    "edgeai_server": { "enabled": false, "url": "", "token": "", "heartbeat_s": 10, "verify": "system", "pin": "" },
     "ftp": { "enabled": false, "host": "", "port": 21, "user": "", "password": "", "path": "/picocam", "what": "snapshot",
              "types": [], "rules": [], "labels": [] },
     "smtp": { "enabled": false, "host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": "", "to": "",
@@ -118,6 +119,20 @@ static void merge(json &dst, const json &src) {
     }
 }
 
+// Text, lists and groups must keep the type the defaults have: code all over the firmware reads them without asking again.
+// Returns "" or the name of the offending setting. Unknown keys and numbers/switches are left to the section's own validator.
+static std::string type_problem(const json &def, const json &val, const std::string &path) {
+    if ((def.is_object() && !val.is_object()) || (def.is_array() && !val.is_array()) || (def.is_string() && !val.is_string())) return path;
+    if (def.is_object())
+        for (auto it = def.begin(); it != def.end(); ++it) {
+            auto v = val.find(it.key());
+            if (v == val.end()) continue;
+            std::string p = type_problem(*it, *v, path + "." + it.key());
+            if (!p.empty()) return p;
+        }
+    return "";
+}
+
 bool Settings::load() {
     json cfg = defaults();
     std::string text;
@@ -128,6 +143,13 @@ bool Settings::load() {
             LOGE(TAG, "config.json unreadable (%s), using defaults; bad file kept as config.json.bad", e.what());
             rename(g_paths.config().c_str(), (g_paths.config() + ".bad").c_str());
         }
+    }
+    const json def = defaults();
+    for (auto it = def.begin(); it != def.end(); ++it) {
+        std::string p = type_problem(*it, cfg[it.key()], it.key());
+        if (p.empty()) continue;
+        LOGE(TAG, "%s in config.json has the wrong type: section '%s' goes back to its defaults", p.c_str(), it.key().c_str());
+        cfg[it.key()] = *it;
     }
     if (jget<std::string>(cfg["device"], "id", "").empty()) {
         // stable id from the board's MAC (falls back to random, then persisted)
@@ -179,6 +201,11 @@ std::string Settings::commit(const std::string &section, json next, bool persist
         if (it != hooks_.end()) hooks = it->second;
         before = cfg_[section];
     }
+    const json def = defaults();
+    if (def.contains(section)) {
+        std::string p = type_problem(def[section], next, section);
+        if (!p.empty()) return p + " has the wrong type";
+    }
     for (auto &h : hooks)
         if (h.first) {
             std::string err = h.first(next);
@@ -188,10 +215,10 @@ std::string Settings::commit(const std::string &section, json next, bool persist
         std::lock_guard<std::mutex> lk(mu_);
         cfg_[section] = next;
     }
-    if (persist) save();  // persist=false: live preview (sliders), flash is written once the user stops
+    bool stored = !persist || save();  // persist=false: live preview (sliders), flash is written once the user stops
     for (auto &h : hooks)
         if (h.second && next != before) h.second(next, before);
-    return "";
+    return stored ? "" : "The setting is active but could not be stored (flash full?): it is lost at the next restart";
 }
 
 void Settings::revert(const std::string &section, const json &value) {

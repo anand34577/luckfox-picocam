@@ -28,6 +28,7 @@
 #include "motion.h"
 #include "plugin.h"
 #include "rawstage.h"
+#include "rulecond.h"
 #include "net/http.h"
 #include "textvote.h"
 #include "tracker.h"
@@ -69,7 +70,14 @@ struct Rule {
     std::string direction = "any";
     float dwell_s = 10, cooldown_s = 10;
     int threshold = 1;
-    json attribute;  // {"name","op","values"}
+    std::vector<Cond> conds;
+    bool any = false;            // one matching condition is enough (otherwise all of them)
+    float min_score = 0;         // ignore objects / states the model is less sure about
+    std::vector<uint8_t> hours;  // 7x24 grid, Sunday first; empty = always
+    std::string scene;           // "scene" rules: which whole-picture model
+    int64_t since = 0;           // "scene" rules: the state has been there since ...
+    bool shown = false;          // ... and was already reported
+    bool due(int slot) const { return enabled && hour_on(hours, slot); }
     int64_t last_fire = 0;
     int count_in = 0, count_out = 0;  // line counters
     bool reset_daily = false;         // line counters go back to 0 at local midnight
@@ -118,6 +126,20 @@ struct TrackState {
     float speed = 0;  // px/s, smoothed
 };
 
+// A classifier that looks at the whole picture (or a fixed part of it) instead of at tracked objects: gate open/closed,
+// machine lamp red/green, shelf empty/full, belt running/stopped ...
+struct Scene {
+    std::string name, model_id;
+    json meta;
+    Classifier cls;
+    RectF part{0, 0, 1, 1};  // normalised
+    int interval_ms = 1000;
+    float conf = 0.6f;
+    int64_t last_ms = 0;
+    std::string label;  // current state, empty = not sure
+    float score = 0;
+};
+
 struct Pipeline {
     json cfg;
     std::string det_model, det_task;
@@ -128,6 +150,7 @@ struct Pipeline {
     std::vector<std::pair<float, float>> roi;  // detection area (normalised polygon); empty = whole picture
     int tiles_x = 1, tiles_y = 1;              // the area is analysed as overlapping tiles (small objects)
     std::vector<std::unique_ptr<Stage>> stages;
+    std::vector<std::unique_ptr<Scene>> scenes;
     IouTracker tracker;
     std::map<int, TrackState> st;
     std::vector<Rule> rules;
@@ -330,6 +353,15 @@ static std::string load_stage(const json &j, std::unique_ptr<Stage> &out, std::v
 
 static bool is_pt(const json &p) { return p.is_array() && p.size() == 2 && p[0].is_number() && p[1].is_number(); }
 
+static void scene_params(Scene &s, const json &j) {
+    s.interval_ms = std::max(200, jget<int>(j, "interval_ms", 1000));
+    s.conf = clampf01(jget<float>(j, "conf", 0.6f));
+    json a = j.value("area", json::object());
+    float x = clampf01(jget<float>(a, "x", 0)), y = clampf01(jget<float>(a, "y", 0));
+    float w = jget<float>(a, "w", 0), h = jget<float>(a, "h", 0);
+    s.part = w > 0.01f && h > 0.01f ? RectF{x, y, clampf01(x + w), clampf01(y + h)} : RectF{0, 0, 1, 1};
+}
+
 static std::vector<Rule> parse_rules(const json &rules) {
     std::vector<Rule> out;
     if (!rules.is_array()) return out;
@@ -351,13 +383,22 @@ static std::vector<Rule> parse_rules(const json &rules) {
                 r.has_line = true;
             }
             r.direction = jget<std::string>(j, "direction", "any");
-            r.dwell_s = jget<float>(j, "dwell_s", 10);
+            r.dwell_s = jget<float>(j, "dwell_s", r.type == "scene" ? 2.f : 10.f);
             r.cooldown_s = jget<float>(j, "cooldown_s", 10);
             r.threshold = jget<int>(j, "threshold", 1);
             r.reset_daily = jget<bool>(j, "reset_daily", false);
             r.dedupe_s = jget<float>(j, "dedupe_s", 0);
             r.dedupe_attr = jget<std::string>(j, "dedupe_attr", "");
-            r.attribute = j.value("attribute", json());
+            // "attribute" is the single condition of versions before 1.6
+            if (j.contains("attribute") && j["attribute"].is_object()) r.conds.push_back(parse_cond(j["attribute"]));
+            if (j.contains("conditions") && j["conditions"].is_array())
+                for (auto &c : j["conditions"])
+                    if (c.is_object()) r.conds.push_back(parse_cond(c));
+            r.conds.erase(std::remove_if(r.conds.begin(), r.conds.end(), [](const Cond &c) { return c.name.empty(); }), r.conds.end());
+            r.any = jget<std::string>(j, "match", "all") == "any";
+            r.min_score = jget<float>(j, "min_score", 0.f);
+            r.scene = jget<std::string>(j, "scene", "");
+            r.hours = parse_hours(j.value("schedule", json()));
             out.push_back(r);
         } catch (const std::exception &e) {
             LOGW(TAG, "skipping a malformed rule: %s", e.what());
@@ -419,14 +460,31 @@ static std::string build(const json &cfg, std::unique_ptr<Pipeline> &out) {
     p->cfg = cfg;
     json d = cfg.value("detector", json::object());
     p->det_model = jget<std::string>(d, "model", "");
-    if (p->det_model.empty()) return "no detector model selected";
-    std::string path = models::path(p->det_model);
-    if (path.empty()) return "detector model " + p->det_model + " not found";
-    p->det_meta = models::meta(p->det_model);
+    std::vector<NpuModel *> npu;
+    for (auto &j : cfg.value("scenes", json::array())) {
+        if (!j.is_object() || !jget<bool>(j, "enabled", true)) continue;
+        std::unique_ptr<Scene> s(new Scene());
+        s->name = jget<std::string>(j, "name", "scene");
+        s->model_id = jget<std::string>(j, "model", "");
+        std::string sp = models::path(s->model_id);
+        if (sp.empty()) return "whole-picture model " + s->model_id + " not found";
+        s->meta = models::meta(s->model_id);
+        s->cls.bgr = jget<std::string>(s->meta, "color", "rgb") == "bgr";
+        s->cls.center_crop = jget<bool>(s->meta, "center_crop", false);
+        scene_params(*s, j);
+        if (!s->cls.load(sp)) return "cannot load " + s->model_id;
+        npu.push_back(&s->cls.model);
+        p->scenes.push_back(std::move(s));
+    }
+    if (p->det_model.empty() && p->scenes.empty()) return "no detector model selected";
+    std::string path = p->det_model.empty() ? "" : models::path(p->det_model);
+    if (path.empty() && !p->det_model.empty()) return "detector model " + p->det_model + " not found";
+    if (!path.empty()) p->det_meta = models::meta(p->det_model);
     p->det_task = jget<std::string>(p->det_meta, "task", "detect");
     bool bgr = jget<std::string>(p->det_meta, "color", "rgb") == "bgr";
-    std::vector<NpuModel *> npu;
-    if (p->det_task == "face_detect") {
+    if (path.empty()) {
+        // whole-picture models only: nothing to detect or track
+    } else if (p->det_task == "face_detect") {
         p->face.reset(new RetinaFace());
         p->face->conf = jget<float>(d, "conf", 0.6f);
         p->face->bgr = jget<std::string>(p->det_meta, "color", "bgr") == "bgr";
@@ -495,7 +553,7 @@ static json effective(const json &ai) {
     for (auto &p : ai.value("profiles", json::array()))
         if (jget<std::string>(p, "id", "") == id) {
             json c = p.value("config", json::object());
-            for (const char *k : {"detector", "stages", "track", "max_fps", "run_when", "motion_hold_s"})
+            for (const char *k : {"detector", "stages", "scenes", "track", "max_fps", "run_when", "motion_hold_s"})
                 if (c.contains(k)) e[k] = c[k];
         }
     e["_profile"] = id;
@@ -521,8 +579,11 @@ static json structure(const json &ai) {
     json st = json::array();
     for (auto &sj : ai.value("stages", json::array()))
         if (jget<bool>(sj, "enabled", true)) st.push_back(stage_sig(sj));
+    json sc = json::array();
+    for (auto &j : ai.value("scenes", json::array()))
+        if (j.is_object() && jget<bool>(j, "enabled", true)) sc.push_back({jget<std::string>(j, "name", ""), jget<std::string>(j, "model", "")});
     // the preprocessing backend decides whether an RGA frame buffer is part of the media memory plan
-    return {{"en", jget<bool>(ai, "enabled", false)}, {"det", jget<std::string>(d, "model", "")}, {"stages", st},
+    return {{"scenes", sc}, {"en", jget<bool>(ai, "enabled", false)}, {"det", jget<std::string>(d, "model", "")}, {"stages", st},
             {"cpu", jget<std::string>(ai, "preprocess", "auto") == "cpu"}};
 }
 
@@ -546,6 +607,11 @@ static void hot_apply(Pipeline &p, const json &cfg) {
     for (auto &sj : cfg.value("stages", json::array())) {
         if (!jget<bool>(sj, "enabled", true) || i >= p.stages.size()) continue;
         apply_stage_hot(*p.stages[i++], sj);
+    }
+    i = 0;
+    for (auto &j : cfg.value("scenes", json::array())) {
+        if (!j.is_object() || !jget<bool>(j, "enabled", true) || i >= p.scenes.size()) continue;
+        scene_params(*p.scenes[i++], j);
     }
     json tr = cfg.value("track", json::object());
     p.tracker.iou_thr = jget<float>(tr, "iou", 0.25f);
@@ -637,23 +703,36 @@ static json track_attrs(const TrackState &ts) {
     return a;
 }
 
-static bool attr_match(const Rule &r, const TrackState &ts) {
-    if (!r.attribute.is_object() || jget<std::string>(r.attribute, "name", "").empty()) return true;
-    std::string name = jget<std::string>(r.attribute, "name", ""), op = jget<std::string>(r.attribute, "op", "exists");
-    auto it = ts.attrs.find(name);
-    bool have = it != ts.attrs.end() && it->second.resolved;
-    if (op == "exists") return have;
-    if (op == "missing") return !have;
-    if (!have) return false;
-    std::string v = it->second.best;
-    bool listed = false;
-    // fuzzy: tolerate that many misread characters (look-alikes such as 0/O or 8/B count for less)
-    float fuzzy = jget<float>(r.attribute, "fuzzy", 0.f);
-    for (auto &x : r.attribute.value("values", json::array()))
-        if (x.is_string() && (to_lower(x.get<std::string>()) == to_lower(v) ||
-                              (fuzzy > 0 && text_distance(x.get<std::string>(), v) <= fuzzy + 0.01f)))
-            listed = true;
-    return op == "in" ? listed : !listed;
+// Conditions look at the object's own attributes first and then at the whole-picture models, so "person in the yard while the
+// gate is open" is one rule. ts is null for rules that are not about an object.
+static bool attr_match(const Rule &r, const Pipeline &p, const TrackState *ts) {
+    if (r.conds.empty()) return true;
+    bool asked = false;
+    for (auto &c : r.conds) {
+        bool have = false, known = ts != nullptr;
+        std::string v;
+        if (ts) {
+            auto it = ts->attrs.find(c.name);
+            if (it != ts->attrs.end() && it->second.resolved) have = true, v = it->second.best;
+        }
+        for (auto &s : p.scenes)
+            if (!have && s->name == c.name) {
+                known = true;
+                if (!s->label.empty()) have = true, v = s->label;
+            }
+        if (!known) continue;  // an object's attribute means nothing to a rule that is not about an object
+        asked = true;
+        bool ok = cond_match(c, have, v);
+        if (ok == r.any) return ok;  // "any": the first hit decides; "all": the first miss does
+    }
+    return !r.any || !asked;
+}
+
+static int hour_slot() {
+    time_t t = time(nullptr);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    return tm.tm_wday * 24 + tm.tm_hour;
 }
 
 static void fire(Rule &r, const Track &t, TrackState &ts, const std::string &label, const Frame &f, json extra = json::object()) {
@@ -687,6 +766,7 @@ static void fire(Rule &r, const Track &t, TrackState &ts, const std::string &lab
 
 static void eval_rules(Pipeline &p, const Frame &f, int64_t now) {
     std::map<std::string, int> zone_counts;
+    const int slot = hour_slot();
     for (auto &t : p.tracker.tracks()) {
         if (!t.confirmed()) continue;
         TrackState &ts = p.st[t.id];
@@ -694,19 +774,19 @@ static void eval_rules(Pipeline &p, const Frame &f, int64_t now) {
         // anchor: bottom centre (feet, wheels) is what crosses a line on the ground
         float bx = t.box.cx() / f.w, by = t.box.y2 / f.h;
         for (auto &r : p.rules) {
-            if (!r.enabled || !in_list(r.classes, label)) continue;
+            if (!r.due(slot) || t.score < r.min_score || !in_list(r.classes, label)) continue;
             bool cooled = now - r.last_fire >= r.cooldown_s * 1000;
             bool inside = r.zone.size() >= 3 ? point_in_poly(bx, by, r.zone) : true;
             if (r.type == "intrusion") {
                 // a rule in cooldown leaves the object un-fired, so it still alerts once the cooldown ends
-                if (inside && t.visible() && cooled && !ts.fired[r.id] && attr_match(r, ts)) {
+                if (inside && t.visible() && cooled && !ts.fired[r.id] && attr_match(r, p, &ts)) {
                     ts.fired[r.id] = true;
                     fire(r, t, ts, label, f);
                 }
             } else if (r.type == "loitering") {
                 if (inside && t.visible()) {
                     if (!ts.zone_enter[r.id]) ts.zone_enter[r.id] = now;
-                    if (!ts.fired[r.id] && now - ts.zone_enter[r.id] >= r.dwell_s * 1000 && attr_match(r, ts)) {
+                    if (!ts.fired[r.id] && now - ts.zone_enter[r.id] >= r.dwell_s * 1000 && attr_match(r, p, &ts)) {
                         ts.fired[r.id] = true;
                         fire(r, t, ts, label, f, {{"dwell_s", (now - ts.zone_enter[r.id]) / 1000}});
                     }
@@ -719,13 +799,13 @@ static void eval_rules(Pipeline &p, const Frame &f, int64_t now) {
                     std::string dir = a_to_b ? "a_to_b" : "b_to_a";
                     (a_to_b ? r.count_in : r.count_out)++;
                     g_counters_dirty = true;
-                    if ((r.direction == "any" || r.direction == dir) && attr_match(r, ts))
+                    if ((r.direction == "any" || r.direction == dir) && attr_match(r, p, &ts))
                         fire(r, t, ts, label, f, {{"direction", dir}, {"count_a_to_b", r.count_in}, {"count_b_to_a", r.count_out}});
                 }
             } else if (r.type == "count") {
                 if (inside && t.visible()) zone_counts[r.id]++;
             } else if (r.type == "presence") {
-                if (inside && t.visible() && cooled && attr_match(r, ts) && !ts.fired[r.id]) {
+                if (inside && t.visible() && cooled && attr_match(r, p, &ts) && !ts.fired[r.id]) {
                     ts.fired[r.id] = true;
                     fire(r, t, ts, label, f);
                 }
@@ -744,9 +824,9 @@ static void eval_rules(Pipeline &p, const Frame &f, int64_t now) {
         counters_save(p.rules, false);
     }
     for (auto &r : p.rules) {
-        if (!r.enabled || r.type != "count") continue;
+        if (!r.due(slot) || r.type != "count") continue;
         int n = zone_counts[r.id];
-        if (n >= r.threshold && now - r.last_fire >= r.cooldown_s * 1000) {
+        if (n >= r.threshold && now - r.last_fire >= r.cooldown_s * 1000 && attr_match(r, p, nullptr)) {
             events::Event e;
             e.type = "count";
             e.rule_id = r.id;
@@ -758,14 +838,63 @@ static void eval_rules(Pipeline &p, const Frame &f, int64_t now) {
     }
 }
 
+// whole-picture models: at most one per frame, the one that has waited longest, so the object pipeline keeps its pace
+static void run_scenes(Pipeline &p, const Frame &f, int64_t now) {
+    Scene *next = nullptr;
+    int64_t late = -1;
+    for (auto &s : p.scenes) {
+        int64_t over = now - s->last_ms - s->interval_ms;
+        if (over > late) late = over, next = s.get();
+    }
+    if (!next) return;
+    next->last_ms = now;
+    float prob = 0;
+    int k = next->cls.classify(f, RectF{next->part.x1 * f.w, next->part.y1 * f.h, next->part.x2 * f.w, next->part.y2 * f.h}, &prob);
+    next->score = k < 0 ? 0 : prob;
+    next->label = k >= 0 && prob >= next->conf ? models::label(next->meta, k) : "";
+}
+
+// "scene" rules fire once when a state has held for dwell_s, and again only after it has gone and come back
+static void eval_scene_rules(Pipeline &p, int64_t now) {
+    if (p.scenes.empty()) return;
+    const int slot = hour_slot();
+    for (auto &r : p.rules) {
+        if (r.type != "scene") continue;
+        const Scene *s = nullptr;
+        for (auto &x : p.scenes)
+            if (!s && (r.scene.empty() || x->name == r.scene)) s = x.get();
+        // a moment of doubt (somebody walks through the picture) is not a new state: keep waiting, report nothing twice
+        if (s && r.due(slot) && (s->label.empty() || s->score < r.min_score)) continue;
+        if (!s || !r.due(slot) || !in_list(r.classes, s->label) || !attr_match(r, p, nullptr)) {
+            r.since = 0;
+            r.shown = false;
+            continue;
+        }
+        if (!r.since) r.since = now;
+        if (r.shown || now - r.since < r.dwell_s * 1000 || (r.last_fire && now - r.last_fire < r.cooldown_s * 1000)) continue;
+        events::Event e;
+        e.type = "scene";
+        e.rule_id = r.id;
+        e.rule_name = r.name;
+        e.label = s->label;
+        e.score = s->score;
+        for (auto &x : p.scenes)
+            if (!x->label.empty()) e.attributes[x->name] = x->label;
+        events::emit(std::move(e));
+        r.shown = true;
+        r.last_fire = now;
+    }
+}
+
 // "track" rules: one record per object once its attributes are read (or when it leaves), e.g. ANPR logs
 static void complete_track(Pipeline &p, const Track &t, TrackState &ts, const Frame &f) {
     if (ts.completed) return;
     ts.completed = true;
     std::string label = det_label(p, t.cls);
     int64_t now = now_ms();
+    const int slot = hour_slot();
     for (auto &r : p.rules) {
-        if (!(r.enabled && r.type == "track" && in_list(r.classes, label) && attr_match(r, ts) &&
+        if (!(r.due(slot) && r.type == "track" && t.score >= r.min_score && in_list(r.classes, label) && attr_match(r, p, &ts) &&
               (r.zone.size() < 3 || ts.last_bx < 0 || point_in_poly(ts.last_bx, ts.last_by, r.zone))))
             continue;
         if (r.dedupe_s > 0) {
@@ -828,9 +957,10 @@ static std::vector<Det> detect_yolo(Pipeline &p, const Frame &f) {
 static void process(Pipeline &p, const Frame &f) {
     int64_t now = now_ms();
     std::vector<Det> dets;
+    run_scenes(p, f, now);
     if (p.face) {
         dets = p.face->detect(f);
-    } else {
+    } else if (p.yolo) {
         for (auto &d : detect_yolo(p, f))
             if (in_list(p.classes, det_label(p, d.cls))) dets.push_back(d);
     }
@@ -868,6 +998,7 @@ static void process(Pipeline &p, const Frame &f) {
         if (all_resolved && !p.stages.empty()) complete_track(p, t, ts, f);
     }
     eval_rules(p, f, now);
+    eval_scene_rules(p, now);
     g_tracks = (int)p.tracker.tracks().size();
 
     // the exposure controller meters on what is being tracked and limits the shutter by how fast it moves
@@ -1139,6 +1270,8 @@ static std::vector<size_t> memory_blocks(const json &cfg) {
         if (st.contains("then") && st["then"].is_object()) add(st["then"]);
     };
     for (auto &st : cfg.value("stages", json::array())) add(st);
+    for (auto &s : cfg.value("scenes", json::array()))
+        if (s.is_object()) add(s);
     size_t internal = 0;
     for (auto &id : ids) {
         std::string p = models::path(id);
@@ -1240,10 +1373,29 @@ static std::string validate_ai(json &a) {
         }
     }
     json e = effective(a);
+    int scenes = 0;
+    std::vector<std::string> names;
+    json sl = e.value("scenes", json::array());
+    if (!sl.is_array() || sl.size() > 4) return "at most 4 whole-picture models";
+    for (auto &s : sl) {
+        if (!s.is_object()) return "a whole-picture model must be an object";
+        std::string n = jget<std::string>(s, "name", ""), sm = jget<std::string>(s, "model", "");
+        if (n.empty() || n.size() > 32) return "each whole-picture model needs a short name";
+        for (char c : n)
+            if (!isalnum((unsigned char)c) && c != '_') return "the name '" + n + "' may use letters, digits and _";
+        if (std::find(names.begin(), names.end(), n) != names.end()) return "two whole-picture models are called '" + n + "'";
+        names.push_back(n);
+        if (!jget<bool>(s, "enabled", true)) continue;
+        ++scenes;
+        if (!jget<bool>(e, "enabled", false)) continue;
+        if (models::path(sm).empty()) return "choose a model for '" + n + "'";
+        std::string task = jget<std::string>(models::meta(sm), "task", "");
+        if (task != "classify") return "'" + n + "' needs a classifier; " + sm + " is a different kind of model";
+    }
     if (jget<bool>(e, "enabled", false)) {
         std::string m = jget<std::string>(e.value("detector", json::object()), "model", "");
-        if (m.empty()) return "choose a detector model before enabling AI";
-        if (models::path(m).empty()) return "detector model not found: " + m;
+        if (m.empty() && !scenes) return "choose a detector or a whole-picture model before enabling AI";
+        if (!m.empty() && models::path(m).empty()) return "detector model not found: " + m;
     }
     return "";
 }
@@ -1251,12 +1403,24 @@ static std::string validate_ai(json &a) {
 static std::string validate_rules(json &r) {
     if (!r.is_array()) return "rules must be a list";
     if (r.size() > 32) return "at most 32 rules";
-    static const char *types[] = {"intrusion", "loitering", "line_cross", "count", "presence", "track", "motion"};
+    static const char *types[] = {"intrusion", "loitering", "line_cross", "count", "presence", "track", "scene", "motion"};
+    static const char *ops[] = {"exists", "missing", "in", "not_in", "contains", "starts_with", "gt", "lt"};
     for (auto &x : r) {
         std::string t = jget<std::string>(x, "type", "");
         if (std::find_if(std::begin(types), std::end(types), [&](const char *s) { return t == s; }) == std::end(types))
             return "unknown rule type '" + t + "'";
         if (!x.contains("id") || jget<std::string>(x, "id", "").empty()) x["id"] = random_token(4);
+        std::string rn = jget<std::string>(x, "name", "");
+        if (x.contains("schedule") && (!x["schedule"].is_array() || (!x["schedule"].empty() && x["schedule"].size() != 168)))
+            return "the schedule of rule '" + rn + "' needs 7x24 entries";
+        if (x.contains("conditions")) {
+            if (!x["conditions"].is_array() || x["conditions"].size() > 8) return "rule '" + rn + "': at most 8 conditions";
+            for (auto &c : x["conditions"]) {
+                std::string op = c.is_object() ? jget<std::string>(c, "op", "exists") : "?";
+                if (std::find_if(std::begin(ops), std::end(ops), [&](const char *s) { return op == s; }) == std::end(ops))
+                    return "rule '" + rn + "': unknown condition '" + op + "'";
+            }
+        }
         if (t == "line_cross" && (!x.contains("line") || !x["line"].is_array() || x["line"].size() != 2 || !is_pt(x["line"][0]) ||
                                   !is_pt(x["line"][1])))
             return "line rule '" + jget<std::string>(x, "name", "") + "' needs two points";
@@ -1341,6 +1505,13 @@ json status() {
             for (auto &r : g_pipe->rules)
                 if (r.type == "line_cross") counters.push_back({{"rule", r.id}, {"name", r.name}, {"a_to_b", r.count_in}, {"b_to_a", r.count_out}});
     }
+    json scenes = json::array();
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_pipe)
+            for (auto &s : g_pipe->scenes)
+                scenes.push_back({{"name", s->name}, {"label", s->label}, {"score", std::round(s->score * 100.0) / 100.0}});
+    }
     json profiles = json::array();
     for (auto &pr : g_settings.get("ai").value("profiles", json::array()))
         profiles.push_back({{"id", jget<std::string>(pr, "id", "")}, {"name", jget<std::string>(pr, "name", "")}});
@@ -1355,6 +1526,7 @@ json status() {
             {"tracks", g_tracks.load()},
             {"frames", g_frames},
             {"npu", npu_stats()},
+            {"scenes", scenes},
             {"counters", counters}};
 }
 

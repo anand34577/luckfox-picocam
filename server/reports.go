@@ -325,8 +325,8 @@ func (a *App) reportAttendance(w http.ResponseWriter, r *http.Request) {
 			if x.ID != 0 {
 				id = strconv.FormatInt(x.ID, 10)
 			}
-			cw.Write([]string{x.Date, x.Kind, id, csvSafe(x.Name), x.Plate, csvSafe(x.Label), x.FirstSeen, x.LastSeen,
-				strconv.FormatInt(x.DurationMin, 10), strconv.FormatInt(x.Sightings, 10), strings.Join(x.Devices, " ")})
+			cw.Write([]string{x.Date, x.Kind, id, csvSafe(x.Name), csvSafe(x.Plate), csvSafe(x.Label), x.FirstSeen, x.LastSeen,
+				strconv.FormatInt(x.DurationMin, 10), strconv.FormatInt(x.Sightings, 10), csvSafe(strings.Join(x.Devices, " "))})
 		}
 		cw.Flush()
 		return
