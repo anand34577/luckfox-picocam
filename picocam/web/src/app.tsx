@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, onAuthLost } from './api';
 import { AiPage } from './pages/ai';
 import { DashboardPage } from './pages/dashboard';
@@ -13,7 +13,7 @@ import { SystemPage } from './pages/system';
 import { VideoPage } from './pages/video';
 import { busConnected, connectBus, disconnectBus, session, status, theme, useStore } from './store';
 import { Icon } from './ui/icons';
-import { Btn, Field, Input, toast } from './ui/kit';
+import { Btn, confirmLeave, Field, hasUnsaved, Input, toast } from './ui/kit';
 import { Wizard } from './pages/wizard';
 
 interface Route {
@@ -32,7 +32,7 @@ const ROUTES: Route[] = [
   { path: 'playback', title: 'Playback', icon: 'playback', group: 'Monitor', page: PlaybackPage, sub: 'Recordings on the SD card' },
   { path: 'dashboard', title: 'Dashboard', icon: 'dashboard', group: 'Monitor', page: DashboardPage, sub: 'Health and activity at a glance' },
   { path: 'ai', title: 'AI & Analytics', icon: 'ai', group: 'Configure', page: AiPage, role: 'operator', sub: 'Models, pipelines, zones and rules on the NPU' },
-  { path: 'video', title: 'Video & Audio', icon: 'video', group: 'Configure', page: VideoPage, role: 'operator', sub: 'Encoders, OSD and privacy masks' },
+  { path: 'video', title: 'Video', icon: 'video', group: 'Configure', page: VideoPage, role: 'operator', sub: 'Encoders, OSD and privacy masks' },
   { path: 'image', title: 'Image', icon: 'image', group: 'Configure', page: ImagePage, role: 'operator', sub: 'Smart exposure, WDR, white balance, noise' },
   { path: 'storage', title: 'Storage & Recording', icon: 'storage', group: 'Configure', page: StoragePage, role: 'operator', sub: 'SD card, schedule and retention' },
   { path: 'integrations', title: 'Integrations', icon: 'plug', group: 'Configure', page: IntegrationsPage, role: 'operator', sub: 'RTSP, ONVIF, webhooks, MQTT, API' },
@@ -44,8 +44,24 @@ const ROLE_RANK: Record<string, number> = { none: 0, viewer: 1, operator: 2, adm
 
 function useHash() {
   const [h, setH] = useState(location.hash.replace(/^#\/?/, ''));
+  const cur = useRef(h);
+  const sure = useRef(false);  // the user already agreed to lose the changes
   useEffect(() => {
-    const f = () => setH(location.hash.replace(/^#\/?/, ''));
+    const f = () => {
+      const next = location.hash.replace(/^#\/?/, '');
+      if (next !== cur.current && hasUnsaved() && !sure.current) {
+        history.replaceState(null, '', '#/' + cur.current);  // stay here until the question is answered
+        confirmLeave().then((ok) => {
+          if (!ok) return;
+          sure.current = true;
+          location.hash = '#/' + next;
+        });
+        return;
+      }
+      sure.current = false;
+      cur.current = next;
+      setH(next);
+    };
     addEventListener('hashchange', f);
     return () => removeEventListener('hashchange', f);
   }, []);
@@ -100,6 +116,9 @@ function Shell() {
   const allowed = ROUTES.filter((r) => ROLE_RANK[s.role] >= ROLE_RANK[r.role || 'viewer']);
   const route = allowed.find((r) => hash.split(/[/?]/)[0] === r.path) || allowed[0];
   const Page = route.page;
+  useEffect(() => {
+    document.title = `${route.title} · ${s.device || 'PicoCam'}`;
+  }, [route.title, s.device]);
   const groups = [...new Set(allowed.map((r) => r.group))];
   const logout = async () => {
     await api.post('/api/logout').catch(() => {});
@@ -108,7 +127,9 @@ function Shell() {
   };
   return (
     <div class="shell">
-      <aside class={'side' + (open ? ' open' : '')} onClick={() => setOpen(false)}>
+      <a class="skip" href="#main" onClick={(e) => (e.preventDefault(), document.getElementById('main')?.focus())}>Skip to content</a>
+      {open && <div class="side-bg" onClick={() => setOpen(false)} />}
+      <aside class={'side' + (open ? ' open' : '')} aria-label="Navigation" onClick={() => setOpen(false)}>
         <div class="brand">
           <div class="brand-logo"><Icon n="camera" s={18} w={2} /></div>
           <div>
@@ -121,7 +142,7 @@ function Shell() {
             <div class="nav-group">{g}</div>
             <nav class="nav">
               {allowed.filter((r) => r.group === g).map((r) => (
-                <a href={'#/' + r.path} class={r === route ? 'on' : ''}>
+                <a href={'#/' + r.path} class={r === route ? 'on' : ''} aria-current={r === route ? 'page' : undefined}>
                   <Icon n={r.icon} />
                   {r.title}
                 </a>
@@ -147,17 +168,17 @@ function Shell() {
       </aside>
       <div class="main">
         <header class="topbar">
-          <button class="btn icon ghost menu-btn" onClick={() => setOpen(!open)}><Icon n="menu" /></button>
+          <button type="button" class="btn icon ghost menu-btn" aria-label="Menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon n="menu" /></button>
           <div>
             <h1>{route.title}</h1>
             <div class="sub">{route.sub}</div>
           </div>
           <span class="grow" />
-          <Btn kind="ghost" icon={th === 'dark' ? 'sun' : 'moon'} title="Theme" onClick={() => theme.set(th === 'dark' ? 'light' : 'dark')} />
+          <Btn kind="ghost" icon={th === 'dark' ? 'sun' : 'moon'} title={th === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme'} onClick={() => theme.set(th === 'dark' ? 'light' : 'dark')} />
           <span class="badge"><Icon n="user" s={12} /> {s.user} · {s.role}</span>
           <Btn kind="ghost" icon="logout" title="Sign out" onClick={logout} />
         </header>
-        <main class="page">
+        <main class="page" id="main" tabIndex={-1}>
           {st?.network_pending_s > 0 && (
             <div class="banner warn">
               <Icon n="network" s={16} />
@@ -189,15 +210,19 @@ function Login() {
   const [u, setU] = useState('admin');
   const [p, setP] = useState('');
   const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
   const submit = async (e: Event) => {
     e.preventDefault();
+    if (busy) return;
     setErr('');
+    setBusy(true);
     try {
       const r = await api.post('/api/login', { username: u, password: p });
       session.set({ ...s, user: r.user, role: r.role });
     } catch (x: any) {
-      setErr(x.message);
+      setErr(x.status ? x.message : 'The camera does not answer. Is it switched on and in the same network?');
     }
+    setBusy(false);
   };
   return (
     <div class="login-wrap">
@@ -210,10 +235,14 @@ function Login() {
           </div>
         </div>
         <div class="form">
-          <Field label="User name"><Input value={u} onInput={setU} /></Field>
-          <Field label="Password"><Input type="password" value={p} onInput={setP} /></Field>
-          {err && <div class="callout bad">{err}</div>}
-          <button class="btn primary" type="submit">Sign in</button>
+          <Field label="User name"><Input name="username" auto="username" value={u} onInput={setU} /></Field>
+          <Field label="Password"><Input name="password" auto="current-password" type="password" value={p} onInput={setP} /></Field>
+          {err && <div class="callout bad" role="alert">{err}</div>}
+          <button class="btn primary" type="submit" disabled={busy || !u || !p}>{busy ? <span class="spin" /> : 'Sign in'}</button>
+          <details class="small muted">
+            <summary>Forgot the password?</summary>
+            <p>Connect to the board by SSH or ADB and run <code>sh /oem/picocam/doctor.sh reset-password</code>. Accounts are removed; settings and recordings stay.</p>
+          </details>
         </div>
       </form>
     </div>
@@ -249,10 +278,10 @@ function Activate() {
         </div>
         <p class="muted small">Set a password for the <b>admin</b> account. It protects the web portal, RTSP streams, ONVIF and the camera’s shell (SSH).</p>
         <div class="form">
-          <Field label="Admin password" help="At least 8 characters with letters and digits"><Input type="password" value={p} onInput={setP} /></Field>
-          <Field label="Confirm password"><Input type="password" value={p2} onInput={setP2} /></Field>
-          {err && <div class="callout bad">{err}</div>}
-          <button class="btn primary" type="submit" disabled={!strong}>Activate</button>
+          <Field label="Admin password" help="At least 8 characters with letters and digits"><Input auto="new-password" type="password" value={p} onInput={setP} /></Field>
+          <Field label="Confirm password" help={p2 && p !== p2 ? 'The two passwords are different' : undefined}><Input auto="new-password" type="password" value={p2} onInput={setP2} /></Field>
+          {err && <div class="callout bad" role="alert">{err}</div>}
+          <button class="btn primary" type="submit" disabled={!strong || p !== p2}>Activate</button>
         </div>
       </form>
     </div>

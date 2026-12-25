@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'preact/hooks';
 import { api } from '../api';
 import { status, useStore } from '../store';
-import { Badge, Btn, Callout, Card, Field, Modal, Num, Seg, Select, Slider, toast, ToggleRow, upd, useSection } from '../ui/kit';
+import { Badge, Btn, Callout, Card, confirmDialog, Field, Modal, Num, Seg, Select, Slider, toast, ToggleRow, upd, useSection } from '../ui/kit';
 import { useState } from 'preact/hooks';
 import { LiveViewer } from '../ui/viewer';
 
@@ -31,7 +31,7 @@ function ExposureTest(p: { onClose: () => void }) {
           {res.map((r) => (
             <div class="col">
               <b>{r.offset > 0 ? '+' : ''}{r.offset} EV</b>
-              {r.jpeg && <img src={`data:image/jpeg;base64,${r.jpeg}`} style={{ width: '100%', borderRadius: 8 }} />}
+              {r.jpeg && <img src={`data:image/jpeg;base64,${r.jpeg}`} alt={`Picture at ${r.offset} EV`} style={{ width: '100%', borderRadius: 8 }} />}
               {r.histogram && <div class="hist">{r.histogram.map((v: number) => <i style={{ height: `${(v / Math.max(1, ...r.histogram)) * 100}%` }} />)}</div>}
               <div class="small dim">median {r.median} · clipped {r.clip_hi_pct}% / dark {r.clip_lo_pct}% · {r.exposure_ms} ms ×{r.gain}</div>
             </div>
@@ -61,13 +61,14 @@ export function ImagePage() {
     clearTimeout(saveTimer.current);
     // live preview while dragging (not written to flash), saved once after 2 s without changes
     timer.current = setTimeout(() => api.put('/api/config/image?persist=0', val).catch((e) => toast(e.message, 'err')), 250);
-    saveTimer.current = setTimeout(() => api.put('/api/config/image', val).catch(() => {}), 2000);
+    saveTimer.current = setTimeout(() => api.put('/api/config/image', val).catch((e) => toast('Not saved: ' + e.message, 'err')), 2000);
   }, [val]);
   if (!val) return <div class="empty"><span class="spin" /></div>;
   const ex = val.exposure || {};
   const isp = st?.isp;
   const E = (k: string, x: any) => set(custom(upd(val, `exposure.${k}`, x)));
   const reset = async () => {
+    if (!(await confirmDialog('Restore the picture defaults', 'All settings on this page go back to the factory values.', 'Restore', true))) return;
     const d = await api.get('/api/config/defaults');
     setVal(d.image);
     toast('Defaults restored', 'ok');
@@ -123,7 +124,7 @@ export function ImagePage() {
         <Card title="Scene" hint="One click sets exposure, noise reduction and WDR for the place the camera watches">
           <div class="grid g4" style={{ gap: 10 }}>
             {PRESETS.map(([id, title, desc]) => (
-              <div class={'card' + (ex.preset === id ? ' on' : '')} role="button" tabIndex={0} style={{ padding: 12, cursor: 'pointer', borderColor: ex.preset === id ? 'var(--accent)' : undefined }} onClick={() => choosePreset(id)}>
+              <div class={'card' + (ex.preset === id ? ' on' : '')} role="button" aria-pressed={ex.preset === id} tabIndex={0} style={{ padding: 12, cursor: 'pointer', borderColor: ex.preset === id ? 'var(--accent)' : undefined }} onClick={() => choosePreset(id)}>
                 <b>{title}</b>
                 <div class="small muted" style={{ marginTop: 4 }}>{desc}</div>
               </div>

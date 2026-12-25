@@ -15,7 +15,6 @@
     "preact": "10.29.8"
   },
   "devDependencies": {
-    "@preact/preset-vite": "2.10.6",
     "puppeteer-core": "^25.19.0",
     "typescript": "7.0.2",
     "vite": "^8.4.5",

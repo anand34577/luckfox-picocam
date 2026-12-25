@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api';
 import { isAdmin, status, useStore } from '../store';
-import { Badge, Btn, Callout, Card, confirmDialog, Copy, Empty, Field, Input, Modal, Num, SaveBar, Seg, Select, Tabs, toast, ToggleRow, useSection } from '../ui/kit';
+import { TYPE_LABEL } from './events';
+import { Badge, Btn, Callout, Card, Chips, confirmDialog, Copy, Empty, Field, Input, Modal, Num, SaveBar, Seg, Select, Tabs, toast, ToggleRow, useSection } from '../ui/kit';
 
-const EVENT_TYPES = ['intrusion', 'loitering', 'line_cross', 'count', 'presence', 'track', 'motion', 'test'];
+const EVENT_TYPES = Object.keys(TYPE_LABEL);
 
 function Streaming() {
   const rtsp = useSection<any>('rtsp');
@@ -47,15 +48,14 @@ function Streaming() {
 // ---- event filters shared by every delivery target
 function Filters(p: { v: any; set: (k: string, x: any) => void; rules: any[] }) {
   const v = p.v;
-  const toggle = (k: string, id: string) => p.set(k, (v[k] || []).includes(id) ? v[k].filter((x: string) => x !== id) : [...(v[k] || []), id]);
   return (
     <>
       <Field label="Event types" help="Empty = all">
-        <div class="chips">{EVENT_TYPES.map((t) => <span class={'chip' + ((v.types || []).includes(t) ? ' on' : '')} onClick={() => toggle('types', t)}>{t}</span>)}</div>
+        <Chips all={EVENT_TYPES} names={TYPE_LABEL} value={v.types || []} onChange={(x) => p.set('types', x)} />
       </Field>
       {p.rules.length > 0 && (
         <Field label="Only these rules" help="Empty = every rule">
-          <div class="chips">{p.rules.map((r) => <span class={'chip' + ((v.rules || []).includes(r.id) ? ' on' : '')} onClick={() => toggle('rules', r.id)}>{r.name}</span>)}</div>
+          <Chips all={p.rules.map((r) => r.id)} names={Object.fromEntries(p.rules.map((r) => [r.id, r.name]))} value={v.rules || []} onChange={(x) => p.set('rules', x)} />
         </Field>
       )}
       <Field label="Only these objects" help="Comma separated, e.g. person, car. Empty = all">
@@ -218,7 +218,7 @@ function Events() {
         </Card>
         <Card title="FTP upload" actions={stat('ftp')}>
           <div class="form">
-            <ToggleRow title="Upload event pictures to an FTP server" desc="Plain FTP (passive mode): use it on a trusted network. Files go to <path>/<date>/." checked={!!ftp.enabled} onChange={(x) => sFtp('enabled', x)} />
+            <ToggleRow title="Upload event pictures to an FTP server" desc="FTP is not encrypted: the password and the pictures can be read on the way. Use it only inside your own network, with an account made for this. Files go to <path>/<date>/." checked={!!ftp.enabled} onChange={(x) => sFtp('enabled', x)} />
             <div class="form g2">
               <Field label="Server"><Input value={ftp.host} onInput={(x) => sFtp('host', x)} placeholder="192.168.1.20" /></Field>
               <Field label="Port"><Num value={ftp.port ?? 21} onChange={(x) => sFtp('port', x)} /></Field>
@@ -246,13 +246,14 @@ function Events() {
           <div class="form">
             <ToggleRow title="Send events to the EdgeAI server" desc="The server in this project: vehicle/plate and face matching dashboards" checked={!!ea.enabled} onChange={(x) => sEa('enabled', x)} />
             <Field label="Server URL"><Input value={ea.url} onInput={(x) => sEa('url', x)} placeholder="http://192.168.1.10:8090" /></Field>
+            <Field label="Camera key" help="Only if the server asks for one: create a key with the role “camera” in its settings"><Input type="password" value={ea.token} onInput={(x) => sEa('token', x)} auto="off" /></Field>
             {(ea.url || '').startsWith('https://') && <TlsFields v={ea} set={sEa} />}
             <Field label="Heartbeat"><Num value={ea.heartbeat_s ?? 10} min={5} onChange={(x) => sEa('heartbeat_s', x)} unit="s" /></Field>
           </div>
         </Card>
         <Card title="Test">
           <p class="muted small">Sends a test event through every enabled integration.</p>
-          <Btn icon="play" onClick={() => api.post('/api/integrations/test').then(() => toast('Test event sent', 'ok'))}>Send test event</Btn>
+          <Btn icon="play" onClick={() => api.post('/api/integrations/test').then(() => toast('Test event sent: watch the badges on each card', 'ok'), (e) => toast(e.message, 'err'))}>Send test event</Btn>
         </Card>
       </div>
       <SaveBar dirty={dirty} onSave={() => save()} onReset={reload} />
@@ -267,6 +268,29 @@ function Events() {
         setGedit(null);
       }} />}
     </div>
+  );
+}
+
+// Anything that can send an HTTP request can raise an event on the camera
+function TriggerCard() {
+  const [name, setName] = useState('Doorbell');
+  const [label, setLabel] = useState('pressed');
+  const body = JSON.stringify({ name: name || 'Doorbell', ...(label ? { label } : {}) });
+  return (
+    <Card title="External trigger" hint="A door contact, a script or Home Assistant raises an event here">
+      <div class="form">
+        <div class="small muted">The camera takes a picture, records (in “On events” mode) and sends the event to every target under Event delivery, exactly as if a rule had fired.</div>
+        <div class="form g2">
+          <Field label="Name"><Input value={name} onInput={setName} /></Field>
+          <Field label="Label" help="Optional"><Input value={label} onInput={setLabel} /></Field>
+        </div>
+        <Copy text={`curl -X POST http://${location.host}/api/trigger -H "Authorization: Bearer pk_yourkey" -d '${body}'`} />
+        <div class="row">
+          <Btn icon="play" disabled={!name.trim()} onClick={() => api.post('/api/trigger', { name, label }).then(() => toast('Triggered: see Events', 'ok'), (e) => toast(e.message, 'err'))}>Try it now</Btn>
+          <span class="small dim">Needs an API key with the Operator role. Optional fields: attributes, picture, record.</span>
+        </div>
+      </div>
+    </Card>
   );
 }
 
@@ -286,8 +310,8 @@ function Api() {
         {isAdmin() ? (
           <div class="col">
             <div class="row">
-              <div class="grow"><Input value={name} onInput={setName} placeholder="Key name, e.g. parking-system" /></div>
-              <div style={{ width: 130 }}><Select value={role} onChange={setRole} options={[['viewer', 'Viewer'], ['operator', 'Operator'], ['admin', 'Admin']]} /></div>
+              <div class="grow"><Input label="Key name" value={name} onInput={setName} placeholder="Key name, e.g. parking-system" /></div>
+              <div style={{ width: 130 }}><Select label="Role" value={role} onChange={setRole} options={[['viewer', 'Viewer'], ['operator', 'Operator'], ['admin', 'Admin']]} /></div>
               <Btn kind="primary" icon="key" disabled={!name} onClick={async () => {
                 try {
                   const r = await api.post('/api/keys', { name, role });
@@ -312,6 +336,7 @@ function Api() {
           </div>
         ) : <div class="dim">Admins can create API keys.</div>}
       </Card>
+      <TriggerCard />
       <Card title="HTTP API">
         <div class="col small">
           <div class="muted">Authenticate with <code>Authorization: Bearer pk_…</code> (or <code>?token=pk_…</code>), HTTP Basic/Digest also works.</div>

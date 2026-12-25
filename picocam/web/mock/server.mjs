@@ -63,7 +63,7 @@ const status = () => ({
   video: { running: true, main: { enabled: true, codec: 'h264', width: 2304, height: 1296, fps: 25, bitrate: 4096, kbps: 3870, measured_fps: 25, clients: 1 }, sub: { enabled: true, codec: 'h264', width: 960, height: 540, fps: 25, bitrate: 1024, kbps: 940, measured_fps: 25, clients: 2 }, sensor_fps: 25 },
   isp: { running: true, mode: 'smart', scene: 'normal', exposure_ms: 8.4, gain: 2.1, env_lv: 6.2, converged: true, ev_bias: 0, drc_gain: 1, anti_flicker: false, night: false, luma: { median: 118, clip_hi_pct: 0.4, clip_lo_pct: 1.2 }, shutter_cap_ms: 20, subject: false, wb: { cct: 5600, smart: false }, histogram: [2,3,5,8,11,14,17,19,21,22,20,18,16,14,13,12,11,10,9,8,7,6,5,4,3,3,2,2,1,1,1,0] },
   rtsp_sessions: 2, rtsp_port: 554,
-  ai: { enabled: true, running: true, fps: 9.6, infer_ms: 41, tracks: 3, counters: [{ name: 'Gate count', a_to_b: 128, b_to_a: 117 }] },
+  ai: { enabled: true, running: true, fps: 9.6, infer_ms: 41, tracks: 3, counters: [{ name: 'Gate count', a_to_b: 128, b_to_a: 117 }], scenes: (config.ai.scenes ?? []).filter((s) => s.enabled !== false).map((s) => ({ name: s.name, label: 'open', score: 0.94 })) },
   motion: { enabled: true, level_pct: 1.4, events: 12 },
   storage: storage(), events: { stored: events.length, total: 212, dropped: 0, dir: '/mnt/sdcard/picocam/events' },
   network: network(), network_pending_s: 0,
@@ -103,6 +103,13 @@ const server = createServer((req, res) => {
     if (req.method !== 'GET') {
       if (p === '/api/login') { session = { ...session, role: 'admin' }; return json(res, session); }
       if (p === '/api/logout') { session = { ...session, role: 'none' }; return json(res, { ok: true }); }
+      if (p === '/api/trigger') {
+        let b = {};
+        try { b = JSON.parse(body || '{}'); } catch {}
+        if (!b.name) return json(res, { error: 'name is needed (1-64 characters)' }, 400);
+        events.unshift({ ...events[0], id: `${Date.now()}`, ts: now(), type: 'custom', rule: b.name, label: b.label ?? '', attributes: b.attributes ?? {} });
+        return json(res, { ok: true });
+      }
       const m = p.match(/^\/api\/config\/(\w+)/);
       if (m && req.method === 'PUT') { try { Object.assign(config[m[1]] ??= {}, JSON.parse(body || '{}')); } catch {} return json(res, config[m[1]]); }
       return json(res, { ok: true });

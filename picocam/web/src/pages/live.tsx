@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api';
 import { canEdit, status, useBus, useStore } from '../store';
 import { Icon } from '../ui/icons';
-import { Badge, Btn, Card, Empty, Seg, Switch } from '../ui/kit';
+import { Badge, Btn, Card, confirmDialog, Empty, Seg, Switch, toast } from '../ui/kit';
 import { EventDetail, EventThumb, eventTitle } from './events';
 import { LiveViewer } from '../ui/viewer';
 
@@ -39,14 +39,14 @@ export function LivePage() {
           <Seg value={stream} onChange={(v) => pick('pc-stream', v, setStream)} options={[['main', 'Main stream'], ['sub', 'Sub stream']]} />
           <span class="grow" />
           {burned ? (
-            <span class="small muted" title="Video & Audio > Sub stream > Burn AI boxes into the sub stream">AI boxes: in the video</span>
+            <span class="small muted" title="Video > Sub stream > Burn AI boxes into the sub stream">AI boxes: in the video</span>
           ) : (
             <label class="row small muted" style={{ gap: 8 }}>
-              <Switch checked={ai} onChange={(v) => pick('pc-ai', v ? '1' : '0', () => setAi(v))} /> AI boxes
+              <Switch label="AI boxes" checked={ai} onChange={(v) => pick('pc-ai', v ? '1' : '0', () => setAi(v))} /> AI boxes
             </label>
           )}
           <label class="row small muted" style={{ gap: 8 }}>
-            <Switch checked={zones} onChange={(v) => pick('pc-zones', v ? '1' : '0', () => setZones(v))} /> Zones & lines
+            <Switch label="Zones and lines" checked={zones} onChange={(v) => pick('pc-zones', v ? '1' : '0', () => setZones(v))} /> Zones & lines
           </label>
         </div>
         <div class="grid g4">
@@ -64,11 +64,22 @@ export function LivePage() {
           </div>
           <div class="card stat">
             <div class="k"><Icon n="motion" s={14} /> Motion</div>
-            <div class="v">{motion ? <>{motion.level}<small>%</small></> : <small style={{ margin: 0 }}>{st?.motion?.enabled ? 'idle' : 'off'}</small>}</div>
+            <div class="v">{motion ? <>{motion.level ?? 0}<small>%</small></> : <small style={{ margin: 0 }}>{st?.motion?.enabled ? 'idle' : 'off'}</small>}</div>
           </div>
         </div>
+        {aiSt?.scenes?.length > 0 && (
+          <Card title="States" hint="What the whole-picture models see now">
+            <div class="grid g3">
+              {aiSt.scenes.map((x: any) => (
+                <div class="stat card"><div class="k">{x.name.replace(/_/g, ' ')}</div><div class="v">{x.label ? <>{x.label.replace(/_/g, ' ')}<small>{Math.round(x.score * 100)}%</small></> : <small style={{ margin: 0 }}>not sure</small>}</div></div>
+              ))}
+            </div>
+          </Card>
+        )}
         {aiSt?.counters?.length > 0 && (
-          <Card title="Line counters" actions={<Btn sm kind="ghost" icon="refresh" onClick={() => api.post('/api/ai/counters/reset')}>Reset</Btn>}>
+          <Card title="Line counters" actions={canEdit() && <Btn sm kind="ghost" icon="refresh" onClick={async () => {
+            if (await confirmDialog('Reset the counters', 'All line counters go back to zero. This cannot be undone.', 'Reset', true)) await api.post('/api/ai/counters/reset').then(() => toast('Counters reset', 'ok'), (e) => toast(e.message, 'err'));
+          }}>Reset</Btn>}>
             <div class="grid g3">
               {aiSt.counters.map((c: any) => (
                 <div class="stat card"><div class="k">{c.name}</div><div class="v">{c.a_to_b}<small>A→B</small> {c.b_to_a}<small>B→A</small></div></div>

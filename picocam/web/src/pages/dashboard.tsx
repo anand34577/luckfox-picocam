@@ -2,7 +2,20 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, fmtBytes, fmtDuration } from '../api';
 import { status, useStore } from '../store';
 import { Icon } from '../ui/icons';
-import { Badge, Card, Copy, Stat } from '../ui/kit';
+import { Badge, Callout, Card, Copy, Stat } from '../ui/kit';
+
+// What needs attention, in plain words and with the place to fix it. Empty = all is well.
+function problems(st: any): { text: string; href: string }[] {
+  const s = st.system, sto = st.storage, out: { text: string; href: string }[] = [];
+  if (st.video && !st.video.running) out.push({ text: 'The camera is not delivering video. Check that the camera module is connected.', href: '#/system' });
+  if (s.temp_c >= 85) out.push({ text: `The board is hot (${Math.round(s.temp_c)} °C). Give it more air or a heat sink.`, href: '#/system' });
+  if (sto && sto.mode !== 'off' && !sto.available) out.push({ text: 'Recording is on, but there is no usable SD card.', href: '#/storage' });
+  else if (sto?.error) out.push({ text: `Storage: ${sto.error}`, href: '#/storage' });
+  if (st.ai?.enabled && !st.ai.running) out.push({ text: `The AI is switched on but not running${st.ai.error ? `: ${st.ai.error}` : '.'}`, href: '#/ai' });
+  if (s.mem_avail_kb < 5000) out.push({ text: 'Memory is almost used up. Use fewer or smaller AI models.', href: '#/ai' });
+  if (!s.ntp_synced) out.push({ text: 'The clock is not synchronised with a time server: times on events and recordings may be wrong.', href: '#/network' });
+  return out;
+}
 
 export function DashboardPage() {
   const st = useStore(status);
@@ -24,8 +37,17 @@ export function DashboardPage() {
   const rtspPort = full?.rtsp_port && full.rtsp_port !== 554 ? `:${full.rtsp_port}` : '';
   if (!sys) return <div class="empty"><span class="spin" /></div>;
   const maxHour = Math.max(1, ...(sum?.hours || [0]));
+  const bad = problems({ ...full, ...st, system: sys });
   return (
     <div class="col">
+      {bad.length ? (
+        <Callout kind="warn">
+          <b>{bad.length === 1 ? 'One thing needs your attention' : `${bad.length} things need your attention`}</b>
+          <ul class="tight">{bad.map((b) => <li>{b.text} <a href={b.href}>Open</a></li>)}</ul>
+        </Callout>
+      ) : (
+        <Callout kind="ok"><b>Everything is working.</b> {sto?.recording ? 'The camera is recording.' : sto?.mode === 'events' ? 'It records when something happens.' : 'Recording is off.'}</Callout>
+      )}
       <div class="grid g4">
         <Stat icon="cpu" k="CPU" v={sys.cpu_pct} unit={sys.cpu_mhz > 0 ? `% · ${sys.cpu_mhz} MHz` : '%'} pct={sys.cpu_pct} />
         <Stat icon="memory" k="Free memory" v={Math.round(sys.mem_avail_kb / 1024)} unit={`MB of ${Math.round(sys.mem_total_kb / 1024)}`} pct={100 - (sys.mem_avail_kb / sys.mem_total_kb) * 100} />

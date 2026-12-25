@@ -27,7 +27,7 @@ export function PlaybackPage() {
       setDays(d);
       const want = link.get('date');
       setDay(want && d.includes(want) ? want : d[d.length - 1] || '');
-    });
+    }, (e) => toast(e.message, 'err'));
   }, []);
   const loadFiles = () => day && api.get(`/api/recordings?date=${day}`).then((l: any[]) => {
     setFiles(l);
@@ -37,8 +37,9 @@ export function PlaybackPage() {
       const tt = sec(t);
       const hit = l.find((f) => sec(f.start) <= tt && tt <= (f.end ? sec(f.end) : sec(f.start) + 600)) || l.filter((f) => sec(f.start) <= tt).pop();
       if (hit) play(hit, Math.max(0, tt - sec(hit.start) - 3));
+      else toast('Nothing was recorded at that moment', 'err');
     }
-  });
+  }, (e) => toast(e.message, 'err'));
   useEffect(() => {
     setCur(null);
     loadFiles();
@@ -93,14 +94,14 @@ export function PlaybackPage() {
     <div class="col">
       <div class="row">
         <div style={{ width: 200 }}>
-          <Select value={day} onChange={setDay} options={days.length ? [...days].reverse() : [['', 'No recordings']] as any} />
+          <Select label="Day" value={day} onChange={setDay} options={days.length ? [...days].reverse() : [['', 'No recordings']] as any} />
         </div>
         <Btn icon="refresh" kind="ghost" onClick={loadFiles}>Refresh</Btn>
         <span class="grow" />
         {storage && <span class="muted small">{storage.mode !== 'off' ? <Badge kind="ok">Recording: {storage.mode}</Badge> : <Badge>Recording off</Badge>} &nbsp; {fmtBytes(storage.free_bytes)} free</span>}
       </div>
       <div class="timeline" onClick={clickBar}>
-        {segs.map((x) => <div class={'seg-rec' + (x.f.event ? ' ev' : '')} style={{ left: `${(x.s / 86400) * 100}%`, width: `${Math.max(0.15, ((x.e - x.s) / 86400) * 100)}%` }} title={x.f.name} />)}
+        {segs.map((x) => <div class={'seg-rec' + (x.f.event ? ' ev' : '')} style={{ left: `${(x.s / 86400) * 100}%`, width: `${Math.max(0.15, ((x.e - x.s) / 86400) * 100)}%` }} title={`${hms(x.s)} – ${hms(x.e)}${x.f.event ? ' (event)' : ''}`} />)}
         {[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => <span class="tick" style={{ left: `${(h / 24) * 100}%` }}>{h}:00</span>)}
         {cursor !== null && <div class="cursor" style={{ left: `${(cursor / 86400) * 100}%` }} />}
       </div>
