@@ -409,6 +409,8 @@ curl -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" 
 
 `GET /maintenance` shows disk use, free space and the last result; `POST /maintenance/run` runs it now. Pair it with a `server_disk` alert rule.
 
+All of this is also in the dashboard under *Settings*, and alerts under *Alerts*.
+
 **Backup:** `GET /backup` downloads a zip with a consistent copy of the database; add `?images=true` for the pictures. It is not compressed (fast, low CPU). The database copy briefly pauses writes, so run it off-peak on very large databases. The zip also contains the signing secret and hashed keys: store it like a password. To restore, stop the server, unzip into the `-data` folder, start the server.
 
 **Audit log:** `GET /audit` lists every change made through the API (who, from where, what, result). Reads and camera uploads are not logged.

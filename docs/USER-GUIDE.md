@@ -50,7 +50,7 @@ MP4 files. Needs an SD card and recording switched on in *Storage & Recording*.
 
 ![Dashboard](images/ui-dashboard.png)
 
-Health at a glance: CPU, memory, **media memory** (the pool shared by the camera, encoders and AI), temperature, uptime, the stream
+The first line says whether everything works, and if not, what to do. Below it: CPU, memory, **media memory** (the pool shared by the camera, encoders and AI), temperature, uptime, the stream
 addresses to copy, and how many events happened today.
 
 ## AI & Analytics
@@ -66,13 +66,14 @@ Where the camera's brain is set up. Four ready-made **templates** at the top get
 | Face capture & recognition | Finds faces and recognises people you enrol under *Faces* |
 | People counting (line) | Counts people crossing a line in both directions |
 
-Tabs: **Pipeline** (detector, extra stages, speed), **Rules & zones** (draw areas and lines, choose what raises an event),
+Tabs: **Pipeline** (detector, extra stages, whole-picture models, speed), **Rules & zones** (draw areas and lines, set conditions and
+hours; see [Rules and automation](AUTOMATION.md)),
 **Models** (upload your own or use the demo models; see [Models](MODELS.md)), **Faces**, **Motion detection** (works without AI).
 
 *Media memory* on this page tells you whether the pipeline fits. If it does not, the camera keeps streaming and the page says
 what to lower.
 
-## Video & Audio
+## Video
 
 ![Video settings](images/ui-video.png)
 
@@ -102,7 +103,8 @@ camera cannot read (for example exFAT).
 
 ## Integrations
 
-RTSP, ONVIF, webhooks, MQTT (with Home Assistant discovery), Telegram, email, FTP, GPIO relay output, API keys and the EdgeAI server.
+RTSP, ONVIF, webhooks, MQTT (with Home Assistant discovery), Telegram, email, FTP, GPIO relay output, API keys, the EdgeAI server and
+[external triggers](AUTOMATION.md#external-triggers).
 Every target has its own retry queue, so a short network outage does not lose events. [Connecting](CONNECTING.md) explains each.
 
 ## Network & Time
@@ -134,5 +136,9 @@ The sun/moon button at the top switches themes; your browser remembers it.
 
 ## Keyboard and accessibility
 
-Every control can be reached with the keyboard (Tab, Enter, Space). Focus is always visible. Tables rows that open something are
-buttons.
+Controls can be reached with the keyboard (Tab, Enter, Space) and the focus is visible. Table rows that open something are buttons.
+Corners of a zone can be moved with the arrow keys (Shift for bigger steps) and removed with Delete. In the weekly
+grid move with the arrows and switch an hour with Space. Adding a new corner still needs a mouse or a finger. If your system asks for less
+motion, animations are off.
+
+Leaving a page with unsaved changes asks first.

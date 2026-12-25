@@ -64,7 +64,7 @@ jobs:
           cat >> notes.md <<'EOF'
 
           ---
-          **Install:** `picocam/tools/deploy.sh` (Linux/macOS/WSL) or `picocam\tools\deploy.ps1` (Windows). Boards with little flash: add `--lite` / `-Lite`.
+          **Install:** paste one line from the [install guide](https://github.com/${{ github.repository }}/blob/main/docs/INSTALL.md#the-quick-way), or run `picocam/tools/deploy.sh` (Linux/macOS/WSL) or `picocam\tools\deploy.ps1` (Windows). Boards with little flash: add `--lite` / `-Lite`.
           Files: `picocam.tar.gz` (firmware + demo models), `picocam-lite.tar.gz` (no models), `picocam-models.tar.gz` (models only), `SHA256SUMS`.
           Verify a download: `sha256sum -c SHA256SUMS`, or `gh attestation verify picocam.tar.gz --repo ${{ github.repository }}`.
           See [the install guide](https://github.com/${{ github.repository }}/blob/main/docs/INSTALL.md).

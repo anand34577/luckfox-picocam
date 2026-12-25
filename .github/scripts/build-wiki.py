@@ -20,7 +20,10 @@ PAGES = {
     "README.md": "Home",
     "docs/INSTALL.md": "Install-Guide",
     "docs/USER-GUIDE.md": "User-Guide",
+    "docs/AUTOMATION.md": "Rules-and-Automation",
     "docs/CONNECTING.md": "Connecting-Other-Software",
+    "docs/RELAY.md": "Relay-WebRTC-and-QUIC",
+    "docs/ARCHITECTURE.md": "How-It-Works",
     "docs/MODELS.md": "AI-Models",
     "docs/BOARDS.md": "Supported-Boards",
     "docs/FAQ.md": "FAQ",
@@ -44,7 +47,10 @@ SIDEBAR = """**PicoCam**
 
 **Going further**
 
+* [Rules and Automation](Rules-and-Automation)
 * [Connecting Other Software](Connecting-Other-Software)
+* [Relay, WebRTC and QUIC](Relay-WebRTC-and-QUIC)
+* [How It Works](How-It-Works)
 * [AI Models](AI-Models)
 * [Supported Boards](Supported-Boards)
 

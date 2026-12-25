@@ -1,7 +1,7 @@
 # PicoCam — IP camera firmware for the Luckfox Pico family
 
-> **1.2.0** — runs on the whole RV1103/RV1106 Pico family (auto-detected), SPI-NAND aware, USB address settable in the UI; see [../CHANGELOG.md](../CHANGELOG.md).
-> reliable delivery queue with retry, Telegram / email / FTP / GPIO actions, hardware watchdog with automatic update rollback,
+> What is new: [../CHANGELOG.md](../CHANGELOG.md). How it works, with diagrams: [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
+> Runs on the whole RV1103/RV1106 Pico family (auto-detected) and spares small flash. Also: reliable delivery queue with retry, Telegram / email / FTP / GPIO actions, hardware watchdog with automatic update rollback,
 > scene presets with AI-aware exposure and auto day/night, ROI/tiled detection, decoder plugins, model packages, on-device face
 > recognition, a rebuilt tracker, security page with audit log, setup wizard and a phone-friendly portal.
 

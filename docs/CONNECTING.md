@@ -34,7 +34,7 @@ ffplay -fflags nobuffer -flags low_delay -rtsp_transport tcp rtsp://user:passwor
 **Phone.** Any RTSP viewer app. Or just use the web portal: it is built for phones.
 
 **Choosing a stream.** *Main* is for recording and NVRs. *Sub* (960x540 by default) is for live viewing, phones and AI.
-If a player cannot show H.265, set the stream to H.264 in *Video & Audio*.
+If a player cannot show H.265, set the stream to H.264 in *Video*.
 
 ## Network video recorders (NVR / VMS)
 
@@ -104,6 +104,7 @@ Create an **API key** under *Integrations > API & keys* and send it as `Authoriz
 | `GET /api/events?type=&label=&q=&date=&limit=` | events |
 | `GET /api/events/export.csv` | events as CSV |
 | `GET /api/events/<id>/<image>.jpg` | an event picture |
+| `POST /api/trigger` | raises an event from outside; needs the *Operator* role ([Rules and automation](AUTOMATION.md#external-triggers)) |
 | `GET|PUT /api/config/<section>` | read or change settings (`video`, `image`, `ai`, `rules`, ...) |
 | `GET /api/recordings?date=YYYY-MM-DD` | recordings of a day (files support range requests) |
 
@@ -117,7 +118,8 @@ curl -H "Authorization: Bearer pk_yourkey" -o now.jpg http://<ip>/snapshot.jpg
 ## Many cameras in one place: the EdgeAI server
 
 `server/` in this repository is a small optional program (Go) that receives events from several cameras and shows them in one
-dashboard. Point each camera's *Integrations > EdgeAI server* at it. It is not needed for normal use.
+dashboard. Point each camera's *Integrations > EdgeAI server* at it. It is not needed for normal use. For live video in the
+dashboard the server needs a camera login: see [Relay](RELAY.md#together-with-the-edgeai-server).
 
 ## Ports used
 

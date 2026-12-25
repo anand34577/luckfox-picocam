@@ -1,0 +1,65 @@
+# MediaMTX settings for PicoCam: one relay between your cameras and everyone who watches.
+# Guide: docs/RELAY.md. Every option: https://mediamtx.org/docs
+#
+# get-mediamtx.ps1 / get-mediamtx.sh copy this file to relay/bin/mediamtx.yml. Edit the copy: it will hold camera passwords
+# and is ignored by git.
+
+logLevel: warn
+
+# Who may do what. Nobody can publish. Watching needs no password inside your network;
+# to ask for one, replace "any" by a name and set "pass".
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+        path:
+  - user: any          # the control API, used by the EdgeAI server on the same computer
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: api
+
+api: true
+apiAddress: 127.0.0.1:9997
+
+# WebRTC: http://<this-pc>:8889/<name>
+webrtc: true
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+
+# Media over QUIC: https://<this-pc>:8892/<name>   (TCP and UDP 8892; the certificate is self-signed)
+moq: true
+moqHTTP2Address: :8892
+moqHTTP3Address: :8892
+moqQUICAddress: :8893
+
+# RTSP for recorders and VLC: rtsp://<this-pc>:8554/<name>
+rtsp: true
+rtspAddress: :8554
+
+# HLS: http://<this-pc>:8888/<name>   (a few seconds behind, but plays everywhere)
+hls: true
+hlsAddress: :8888
+
+rtmp: false
+srt: false
+playback: false
+metrics: false
+pprof: false
+
+pathDefaults:
+  # the relay opens a camera only while somebody watches: no load on the board the rest of the time
+  sourceOnDemand: true
+  sourceOnDemandCloseAfter: 20s
+  rtspTransport: tcp
+
+# Your cameras. Make a "viewer" account for the relay on each camera (System > Users).
+# With the EdgeAI server you can leave this empty: it adds the cameras that report to it.
+paths: {}
+#paths:
+#  gate:
+#    source: rtsp://viewer:password@192.168.1.64/live/sub
+#  gate_full:
+#    source: rtsp://viewer:password@192.168.1.64/live/main

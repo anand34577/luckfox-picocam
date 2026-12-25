@@ -21,6 +21,29 @@ They are in `picocam/models/` and installed with the full package (not with `--l
 > **RV1103**. On an RV1106 board they may refuse to load; the page then tells you which chip your board is, and you convert the model
 > again for it (below). *System > Overview* shows your chip. This is the single most common reason for "model not valid".
 
+## What can a model do here?
+
+Any job where a picture goes in and an answer comes out. Choose where to plug it in:
+
+| Your model... | Plug it in as | Example |
+|---|---|---|
+| finds things | **Detector** (Pipeline tab) | people, animals, parts on a belt |
+| judges the whole picture | **Whole-picture model** (Pipeline tab) | gate open or closed, lamp red or green, shelf empty |
+| describes a found object | **Stage: classify** | helmet or not, colour, uniform |
+| finds a part of an object | **Stage: detect**, then read or classify it | number plate, badge |
+| reads text | **Stage: read text** | plates, container numbers |
+| does something else | **Raw stage** (your server gets the raw output) or a **decoder plugin** | pose, depth, a gauge |
+
+A whole-picture model does not need a detector. Up to four can run beside it, each with its own pace (*Look every*) and, if you like, its
+own spot in the picture. Its answer appears on the Live page and can be used in [rules](AUTOMATION.md#rule-types).
+
+**Example: is the gate open?** Collect at least a hundred pictures each of `open` and `closed` from your own camera, at different times of
+day. Train a small classifier (Ultralytics `yolov8n-cls`, or MobileNet), export it to ONNX, convert it as described below and upload it
+with its labels in the order used for training. Add it as whole-picture model `gate`, mark the gate under *Only look at one spot*, then
+create a *State change* rule.
+
+> Models for **sound, text or sensor values** are not supported: the camera only feeds pictures to the NPU.
+
 ## Getting the models onto the camera
 
 | Situation | Do this |

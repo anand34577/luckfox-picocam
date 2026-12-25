@@ -28,6 +28,16 @@ docker run --rm -v "$PWD":/work -w /work/picocam/firmware luckfox-ai:1.1 sh test
 Host-built checks of TLS, HMAC, the tracker, plate voting, the face gallery and the IP allow-list. The web UI is checked with
 `cd picocam/web && npx tsc --noEmit`.
 
+## The EdgeAI server
+
+```sh
+cd web && npm ci && npm run build                  # the dashboard
+cd ../server && go build -o edgeai-server.exe .    # leave out .exe on Linux and macOS
+```
+
+It needs Go 1.26.12 or newer; an older 1.21+ downloads the right version by itself. Earlier versions have known security problems in the
+standard library.
+
 ## Your own calibration images
 
 INT8 conversion needs 20-100 frames from *your* camera. Put them in `models/calib/` and list them in `models/calib.txt`, one path
