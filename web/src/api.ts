@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface EventRow {
   id: number;
   ts_ms: number;
   device_id: string;
-  type: 'vehicle' | 'face';
+  type: string; // 'vehicle', 'face' or the kind of rule that fired
   track_id: number;
   vehicle_type?: string;
   plate_text?: string;
@@ -29,7 +30,11 @@ export interface DeviceStatus {
   cma_used_kb?: number;
   cma_total_kb?: number;
   mem_avail_kb?: number;
-  streams?: { clean?: string; overlay?: string };
+  temp_c?: number;
+  cpu_pct?: number;
+  npu_load_pct?: number;
+  name?: string;
+  streams?: { clean?: string; overlay?: string; main?: string; sub?: string };
   stats?: Record<string, number>;
 }
 
@@ -67,8 +72,47 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers,
   });
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) {
+    const text = await r.text();
+    let msg = text.trim();
+    try {
+      msg = JSON.parse(text).error?.message ?? msg;
+    } catch {
+      /* plain text */
+    }
+    throw new Error(msg || `The server answered ${r.status}`);
+  }
   return r.json() as Promise<T>;
+}
+
+export const errText = (e: unknown) =>
+  e instanceof TypeError ? 'The server cannot be reached.' : e instanceof Error ? e.message : String(e);
+
+/** Makes a clickable card or row work with the keyboard and announce itself as a button. */
+export const clickable = (label: string, fn: () => void) => ({
+  role: 'button',
+  tabIndex: 0,
+  'aria-label': label,
+  onClick: fn,
+  onKeyDown: (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fn();
+    }
+  },
+});
+
+/** What to call a camera and its two streams: PicoCam offers full + light, the older edge program clean + boxes. */
+export function deviceInfo(d: Device) {
+  const picocam = !!d.status?.streams?.main || d.profile === 'picocam';
+  return {
+    picocam,
+    name: d.status?.name || d.id,
+    kind: picocam ? 'PicoCam' : d.profile === 'face' ? 'Face ID' : 'ANPR',
+    color: picocam ? 'teal' : d.profile === 'face' ? 'grape' : 'blue',
+    first: picocam ? 'Full size' : 'Clean',
+    second: picocam ? 'Light' : 'With boxes',
+  };
 }
 
 export function personLabel(id?: number, name?: string) {
@@ -116,11 +160,20 @@ export function useLive(onMsg: (m: LiveMsg) => void) {
 /** Devices list kept fresh by heartbeats over the live feed. */
 export function useDevices() {
   const [devices, setDevices] = useState<Device[]>([]);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const load = useCallback(
+    () =>
+      api<Device[]>('/api/v1/devices')
+        .then((d) => (setDevices(d), setError('')), (e) => setError(errText(e)))
+        .finally(() => setLoading(false)),
+    [],
+  );
   useEffect(() => {
-    api<Device[]>('/api/v1/devices').then(setDevices).catch(() => {});
-    const t = window.setInterval(() => api<Device[]>('/api/v1/devices').then(setDevices).catch(() => {}), 15000);
+    load();
+    const t = window.setInterval(load, 15000);
     return () => window.clearInterval(t);
-  }, []);
+  }, [load]);
   const connected = useLive((m) => {
     if (m.kind !== 'device') return;
     setDevices((ds) => {
@@ -132,11 +185,12 @@ export function useDevices() {
       return copy;
     });
   });
-  return { devices, connected };
+  return { devices, connected, error, loading };
 }
 
 let webrtcBase: Promise<string> | null = null;
 export function getWebrtcBase() {
   webrtcBase ??= api<{ webrtc_base: string }>('/api/v1/config').then((c) => c.webrtc_base);
+  webrtcBase.catch(() => (webrtcBase = null)); // ask again next time
   return webrtcBase;
 }

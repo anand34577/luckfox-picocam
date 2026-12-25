@@ -60,12 +60,12 @@ export function WebRTCPlayer({ path, ratio = 16 / 9 }: { path: string; ratio?: n
 
   return (
     <Box pos="relative" style={{ aspectRatio: String(ratio), background: '#000', borderRadius: 8, overflow: 'hidden' }}>
-      <video ref={video} autoPlay muted playsInline style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+      <video ref={video} aria-label="Live video" autoPlay muted playsInline style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
       {state !== 'playing' && (
         <Center pos="absolute" inset={0} style={{ flexDirection: 'column', gap: 8 }}>
           {state === 'connecting' ? <Loader size="sm" color="gray" /> : <IconVideoOff size={28} color="gray" />}
-          <Text size="xs" c="dimmed">
-            {state === 'connecting' ? 'Connecting…' : 'Stream unavailable — retrying'}
+          <Text size="xs" c="gray.4" ta="center" px="md" role="status">
+            {state === 'connecting' ? 'Connecting…' : 'No live video yet, trying again. Is the relay running, and does it know the camera login?'}
           </Text>
         </Center>
       )}
