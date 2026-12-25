@@ -92,6 +92,8 @@ public:
         WsFactory f;
     };
     void dispatch(std::shared_ptr<HttpConn> c, HttpRequest &req);
+    // may this caller send a large body to this address? Asked before a single byte is written to flash.
+    bool upload_allowed(HttpRequest &req, HttpResponse &res);
     std::string www_;
 
 private:

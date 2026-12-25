@@ -48,7 +48,10 @@ std::string dir() {
 }
 
 static int keep_limit() {
-    int keep = std::max(50, jget<int>(g_settings.get("events"), "keep", 2000));
+    // the index lives in RAM (1-2 KB per event): what a board can hold depends on its memory
+    long ram = board::info().ram_mb;
+    int most = ram >= 256 ? 20000 : ram >= 128 ? 10000 : 5000;
+    int keep = std::min(most, std::max(50, jget<int>(g_settings.get("events"), "keep", 2000)));
     // internal flash / RAM is small: cap it
     return storage::root().empty() ? std::min(keep, board::info().flash_limited ? 100 : 300) : keep;
 }
@@ -176,7 +179,7 @@ static void store(Event &e) {
     LOGI(TAG, "%s %s %s %s", e.type.c_str(), e.rule_name.c_str(), e.label.c_str(), e.attributes.dump().c_str());
     live::publish("event", rec);
     for (auto &l : g_listeners) l(rec);
-    storage::trigger(e.type);
+    if (e.record) storage::trigger(e.type);
 
     // reliable delivery (webhooks, MQTT, EdgeAI, FTP, mail, Telegram, GPIO): pictures are read from the store later
     json drec = rec;
@@ -336,6 +339,38 @@ void register_routes() {
         LOGW(TAG, "all events deleted by %s", req.user.c_str());
         res.ok();
     }, true);  // async: removing thousands of files must not stall the video loop
+
+    // Triggers from outside: a door contact, a script, Home Assistant or another camera reports something and it becomes an
+    // ordinary event, with a picture, a recording and every configured delivery (rules in Integrations can filter on it).
+    //   {"name": "Doorbell", "label": "pressed", "attributes": {"door": "front"}, "picture": true, "record": true}
+    g_http.route("POST", "/api/trigger", auth::OPERATOR, [](HttpRequest &req, HttpResponse &res) {
+        json b = req.json_body();
+        if (!b.is_object()) return res.error(400, "a JSON object is expected");
+        Event e;
+        e.type = "custom";
+        e.rule_name = trim(jget<std::string>(b, "name", ""));
+        e.label = trim(jget<std::string>(b, "label", ""));
+        if (e.rule_name.empty() || e.rule_name.size() > 64) return res.error(400, "name is needed (1-64 characters)");
+        if (e.label.size() > 64) return res.error(400, "label is too long (64 characters at most)");
+        // a stable id, so that a webhook, a relay or a mail can be limited to this one trigger
+        for (char c : to_lower(e.rule_name)) e.rule_id += isalnum((unsigned char)c) ? c : '-';
+        e.rule_id = "trigger:" + e.rule_id;
+        json at = b.value("attributes", json::object());
+        if (!at.is_object() || at.size() > 16) return res.error(400, "attributes must be an object with at most 16 entries");
+        for (auto it = at.begin(); it != at.end(); ++it) {
+            std::string v = it->is_string() ? it->get<std::string>() : it->dump();
+            if (it->is_structured() || it.key().size() > 40 || v.size() > 256) return res.error(400, "attribute '" + it.key().substr(0, 40) + "' must be a short text, number or true/false");
+            e.attributes[it.key()] = v;
+        }
+        e.snapshot = jget<bool>(b, "picture", true);
+        e.record = jget<bool>(b, "record", true);
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            if (g_q.size() >= 8) return res.error(429, "too many events at once, try again in a second");
+        }
+        emit(std::move(e));
+        res.ok();
+    });
 
     g_http.route("GET", "/api/integrations/status", auth::OPERATOR, [](HttpRequest &, HttpResponse &res) { res.send_json(status()); });
 

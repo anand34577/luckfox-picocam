@@ -13,6 +13,7 @@ static const char *kRealm = "PicoCam";
 
 static std::mutex g_mu;
 static json g_db;  // {"users": [...], "keys": [...]}
+static bool g_damaged = false;  // users.json exists but cannot be read: stay locked, never offer "activate" again
 
 // Lifetimes use the monotonic clock. The board has no battery-backed clock: the wall time jumps by decades when the
 // browser or NTP sets it, which would expire every session at once and sign the user out on the next click.
@@ -72,17 +73,33 @@ const char *role_name(Role r) {
 
 const char *realm() { return kRealm; }
 
-static void save_locked() { write_file(db_path(), g_db.dump(2)); }
+static bool save_locked() {
+    std::string text = g_db.dump(2);
+    bool ok = write_file(db_path(), text);
+    if (ok) write_file(db_path() + ".bak", text);  // second copy, used only if the first is damaged
+    else LOGE(TAG, "cannot write users.json (flash full?): the change is lost at the next restart");
+    return ok;
+}
+static const char *kNotSaved = "the change could not be stored (flash full?)";
 
 void load() {
     std::lock_guard<std::mutex> lk(g_mu);
     std::string s;
     g_db = json::object();
-    if (read_file(db_path(), s)) {
-        try {
-            g_db = json::parse(s);
-        } catch (...) {
-            LOGE(TAG, "users.json unreadable");
+    g_damaged = false;
+    auto usable = [](const json &j) { return j.is_object() && j.contains("users") && j["users"].is_array() && !j["users"].empty(); };
+    if (file_exists(db_path())) {
+        json j = read_file(db_path(), s) ? json::parse(s, nullptr, false) : json();
+        if (!usable(j)) {
+            LOGE(TAG, "users.json is damaged: using the second copy");
+            j = read_file(db_path() + ".bak", s) ? json::parse(s, nullptr, false) : json();
+        }
+        if (usable(j)) {
+            g_db = j;
+        } else {
+            // treating this as "no users yet" would let the next visitor choose the admin password
+            g_damaged = true;
+            LOGE(TAG, "no readable accounts: locked. On the board run: sh /oem/picocam/doctor.sh reset-password");
         }
     }
     if (!g_db.contains("users")) g_db["users"] = json::array();
@@ -91,7 +108,7 @@ void load() {
 
 bool activated() {
     std::lock_guard<std::mutex> lk(g_mu);
-    return !g_db["users"].empty();
+    return g_damaged || !g_db["users"].empty();
 }
 
 static std::string pw_problem(const std::string &p) {
@@ -120,9 +137,12 @@ std::string activate(const std::string &password) {
     std::string e = pw_problem(password);
     if (!e.empty()) return e;
     std::lock_guard<std::mutex> lk(g_mu);
-    if (!g_db["users"].empty()) return "already activated";
+    if (g_damaged || !g_db["users"].empty()) return "already activated";
     g_db["users"].push_back(make_user("admin", password, "admin"));
-    save_locked();
+    if (!save_locked()) {
+        g_db["users"] = json::array();
+        return kNotSaved;
+    }
     LOGI(TAG, "device activated");
     return "";
 }
@@ -257,12 +277,14 @@ std::string set_user(const std::string &name, const std::string &password, const
         if (u) {
             nu["created"] = u->value("created", wall_ms());
             *u = nu;
+            // a new password ends every session opened with the old one
+            for (auto it = g_sessions.begin(); it != g_sessions.end();) it = it->second.user == name ? g_sessions.erase(it) : std::next(it);
         } else {
             if (g_db["users"].size() >= 16) return "too many users";
             g_db["users"].push_back(nu);
         }
     }
-    save_locked();
+    if (!save_locked()) return kNotSaved;
     return "";
 }
 
@@ -298,7 +320,10 @@ std::string create_key(const std::string &name, const std::string &role, std::st
     std::string key = "pk_" + random_token(16);
     g_db["keys"].push_back(
         {{"name", name}, {"role", role}, {"hash", sha256_hex(key)}, {"prefix", key.substr(0, 7)}, {"created", wall_ms()}});
-    save_locked();
+    if (!save_locked()) {
+        g_db["keys"].erase(g_db["keys"].size() - 1);
+        return kNotSaved;
+    }
     *key_out = key;
     return "";
 }

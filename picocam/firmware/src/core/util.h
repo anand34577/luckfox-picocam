@@ -35,6 +35,8 @@ std::string base64_encode(const uint8_t *d, size_t n);
 inline std::string base64_encode(const std::string &s) { return base64_encode((const uint8_t *)s.data(), s.size()); }
 std::string base64_decode(const std::string &s);
 std::string hex(const uint8_t *d, size_t n);
+// A Content-Length value: 0 when absent, -1 when it is not a plain number from 0 to max
+long parse_length(const std::string &v, long max);
 std::string sha1(const std::string &data);    // raw 20 bytes
 std::string sha256(const std::string &data);  // raw 32 bytes
 std::string md5(const std::string &data);     // raw 16 bytes

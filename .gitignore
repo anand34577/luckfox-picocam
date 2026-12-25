@@ -12,6 +12,8 @@ node_modules/
 server/edgeai-server
 server/data/
 server/mediamtx/
+server/edgeai.env
+relay/bin/
 # real-world footage (plates, people, a real site) is never published; see docs/BUILDING.md for how to make your own calibration set
 samples/
 models/calib/*.jpg
@@ -22,3 +24,4 @@ Claude-Account-1.cmd
 Claude-2.cmd
 .claude/
 picocam/AUDIT.md
+picocam/AUDIT-REPORT.md

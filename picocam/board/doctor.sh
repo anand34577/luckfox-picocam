@@ -12,7 +12,7 @@ reset-password)
 	[ -d $DATA ] || { echo "no PicoCam data in $DATA"; exit 1; }
 	printf "This removes ALL PicoCam accounts and API keys. Settings, AI models and recordings are kept. Continue? [y/N] "
 	read a; [ "$a" = y ] || [ "$a" = Y ] || { echo "cancelled"; exit 1; }
-	rm -f $DATA/users.json
+	rm -f $DATA/users.json $DATA/users.json.bak
 	sh $DIR/service.sh restart >/dev/null 2>&1
 	echo "Done. Open the camera's web page: it asks for a new admin password."
 	echo "If the root (ssh) password was tied to the old admin password it is changed again when you set the new one."

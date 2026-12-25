@@ -1,9 +1,11 @@
 // PicoCam - IP camera firmware for Luckfox Pico / Pico Plus (RV1103/RV1106 + SC3336)
 //   picocam [-a /oem/picocam] [-d /userdata/picocam] [--iq /oem/usr/share/iqfiles] [-v]
+#include <dirent.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include "ai/engine.h"
@@ -117,6 +119,24 @@ static void register_settings() {
     g_settings.on("time", [](json &v) { return sys::validate_time(v); }, [](const json &v, const json &) { sys::apply_time(v); });
 }
 
+// System > Maintenance > Erase everything: the data folder is emptied before anything is loaded. Kept are the fresh settings
+// (written by the reset) and what describes the board itself, not its owner.
+static void erase_if_asked() {
+    const std::string mark = g_paths.data + "/erase-all";
+    if (!file_exists(mark)) return;
+    static const char *keep[] = {".", "..", "erase-all", "config.json", "env.backup", "media-ready", "root-rw", "ssh.off", "adb.off"};
+    std::vector<std::string> gone;
+    if (DIR *d = opendir(g_paths.data.c_str())) {
+        while (dirent *e = readdir(d))
+            if (std::find_if(std::begin(keep), std::end(keep), [&](const char *k) { return !strcmp(k, e->d_name); }) == std::end(keep))
+                gone.push_back(e->d_name);
+        closedir(d);
+    }
+    for (auto &n : gone) remove_tree(g_paths.data + "/" + n);
+    unlink(mark.c_str());  // last: an interrupted erase continues at the next start
+    sync();
+}
+
 int main(int argc, char **argv) {
     std::string iq = "/oem/usr/share/iqfiles";
     for (int i = 1; i < argc; ++i) {
@@ -131,6 +151,8 @@ int main(int argc, char **argv) {
     setpriority(PRIO_PROCESS, 0, -5);  // video before housekeeping
 
     mkdirs(g_paths.data);
+    erase_if_asked();
+    remove_tree(g_paths.data + "/tmp");  // uploads cut off by a crash or a power cut would fill the flash
     audit::init();
     g_settings.load();
     auth::load();

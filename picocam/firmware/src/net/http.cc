@@ -275,6 +275,12 @@ bool HttpConn::parse_head(std::string &in) {
     }
     body_left_ = req_.body_len;
     if (req_.body_len > kMemBody) {
+        HttpResponse denied;
+        if (!srv_->upload_allowed(req_, denied)) {
+            keep_alive_ = false;
+            respond(req_, denied);
+            return false;
+        }
         std::string dir = g_paths.data + "/tmp";
         mkdirs(dir);
         req_.body_file = dir + "/upload-" + random_token(6);
@@ -344,6 +350,8 @@ void HttpConn::respond(HttpRequest &req, HttpResponse &res) {
     res.headers["Connection"] = keep_alive_ ? "keep-alive" : "close";
     if (!res.headers.count("Cache-Control")) res.headers["Cache-Control"] = "no-store";
     res.headers["X-Content-Type-Options"] = "nosniff";
+    res.headers["X-Frame-Options"] = "SAMEORIGIN";  // no other site may put the portal in a frame and steal clicks
+    res.headers["Referrer-Policy"] = "same-origin";
     for (auto &kv : res.headers) h += kv.first + ": " + kv.second + "\r\n";
     h += "\r\n";
     bool head_only = req.method == "HEAD" || res.no_body;
@@ -500,7 +508,8 @@ static void authenticate(HttpRequest &req) {
     std::string tok = cookie(req, "pc_session");
     std::string authz = req.header("authorization");
     if (tok.empty() && starts_with(authz, "Bearer ")) tok = authz.substr(7);
-    if (tok.empty()) tok = req.param("token");
+    // addresses end up in histories and logs: only API keys, which can be limited and revoked, are accepted there
+    if (tok.empty() && starts_with(req.param("token"), "pk_")) tok = req.param("token");
     if (!tok.empty()) {
         req.role = starts_with(tok, "pk_") ? auth::check_api_key(tok, &req.user) : auth::check_session(tok, &req.user);
         if (req.role != auth::NONE) return;
@@ -511,6 +520,20 @@ static void authenticate(HttpRequest &req) {
         if (req.role != auth::NONE) auth::note_success(req.peer);
         else auth::note_failure(req.peer);
     }
+}
+
+bool HttpServer::upload_allowed(HttpRequest &req, HttpResponse &res) {
+    authenticate(req);
+    for (auto &r : routes_) {
+        if (r.method != req.method || (r.prefix ? !starts_with(req.path, r.path) : req.path != r.path)) continue;
+        if (r.min_role == auth::NONE) break;  // login and activation: a few hundred bytes, never a file
+        if (req.role >= r.min_role) return true;
+        res.error(req.role == auth::NONE ? 401 : 403, req.role == auth::NONE ? "login required" : "insufficient rights");
+        if (req.role == auth::NONE && req.header("x-picocam-ui").empty()) res.headers["WWW-Authenticate"] = digest_challenge();
+        return false;
+    }
+    res.error(413, "body too large");
+    return false;
 }
 
 void HttpServer::dispatch(std::shared_ptr<HttpConn> c, HttpRequest &req) {
